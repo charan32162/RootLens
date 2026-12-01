@@ -1,0 +1,105 @@
+# Stage 2 integration stack. This is intentionally separate from docker-compose.yml:
+# - different Compose project (rootlens-stage2-it)
+# - tmpfs PostgreSQL data; disposable Redis AOF volume (needed to test restart durability)
+# - loopback-only test ports
+# - no dependency on the development .env or development credentials
+#
+# Start it with scripts/run_integration_tests.cmd, or:
+#   docker compose -f infra/docker/docker-compose.integration.yml --project-name rootlens-stage2-it up -d --build --wait postgres-test redis-test api-test worker-test
+name: rootlens-stage2-it
+
+x-test-app: &test-app
+  build:
+    context: ../..
+    dockerfile: infra/docker/Dockerfile
+  environment: &test-env
+    ROOTLENS_ENVIRONMENT: test
+    ROOTLENS_DATABASE_URL: postgresql+psycopg://rootlens_test@postgres-test:5432/rootlens_stage2_app_test
+    # Disposable credential, loopback-only service: the test stack authenticates exactly like production.
+    ROOTLENS_REDIS_URL: redis://:stage2-test-only-redis@redis-test:6379/0
+    ROOTLENS_LLM_PROVIDER: mock
+    ROOTLENS_LLM_MODEL: mock-1
+    ROOTLENS_CLOCK_EPOCH: "2026-01-01T00:00:00+00:00"
+    ROOTLENS_SIM_SPEED: "20"
+    ROOTLENS_JWT_SECRET: stage2-test-only-jwt-secret-0123456789
+    ROOTLENS_BOOTSTRAP_ADMIN_PASSWORD: stage2-test-only-admin
+    ROOTLENS_MAX_AGENT_STEPS: "60"
+    ROOTLENS_MAX_RETRIES: "3"
+    ROOTLENS_MAX_REMEDIATION_ATTEMPTS: "3"
+    ROOTLENS_MAX_INVESTIGATION_ROUNDS: "2"
+    ROOTLENS_LLM_TIMEOUT_S: "20"
+    ROOTLENS_TOOL_TIMEOUT_S: "5"
+    ROOTLENS_VERIFY_WAIT_S: "60"
+    ROOTLENS_APPROVAL_TTL_S: "1800"
+  depends_on:
+    postgres-test:
+      condition: service_healthy
+    redis-test:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  postgres-test:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: rootlens_test
+      POSTGRES_DB: rootlens_stage2_contract_test
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "127.0.0.1:55432:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    volumes:
+      - ./test-postgres-init.sql:/docker-entrypoint-initdb.d/10-create-app-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rootlens_test -d rootlens_stage2_contract_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis-test:
+    image: redis:7-alpine
+    # AOF with a named volume: tmpfs is discarded when the container stops, which would make a
+    # restart test meaningless. `always` removes the everysec loss window so it is deterministic.
+    # The volume is disposable: the test session flushes both databases before running.
+    command: ["redis-server", "--save", "", "--appendonly", "yes", "--appendfsync", "always",
+              "--aof-use-rdb-preamble", "yes", "--requirepass", "stage2-test-only-redis"]
+    ports:
+      - "127.0.0.1:56379:6379"
+    volumes:
+      - redis-test-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "--no-auth-warning", "-a", "stage2-test-only-redis", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  api-test:
+    <<: *test-app
+    ports:
+      - "127.0.0.1:18000:8000"
+    environment:
+      <<: *test-env
+      ROOTLENS_CREATE_SCHEMA: "1"
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+      redis-test:
+        condition: service_healthy
+
+  worker-test:
+    <<: *test-app
+    command: ["python", "-m", "rootlens.integrations.worker"]
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+      redis-test:
+        condition: service_healthy
+      api-test:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+
+volumes:
+  redis-test-data: {}

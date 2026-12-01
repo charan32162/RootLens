@@ -1,0 +1,34 @@
+# ---- secrets: never committed (only the placeholder template is) ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# ---- Python ----
+*.py[cod]
+__pycache__/
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ---- tooling / editor ----
+.freebuff/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# ---- generated evidence and local run output (kept on disk, not published) ----
+artifacts/
+eval-report/
+*.log

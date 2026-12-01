@@ -1,0 +1,61 @@
+# UNVERIFIED: workflow syntax has not been executed on GitHub. Free runners only.
+name: ci
+on: {push: {branches: [main]}, pull_request: {}}
+permissions: {contents: read}
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: python scripts/lint.py                       # stdlib checks: cycles, layering, unused imports, markers
+      - run: pip install ruff mypy
+      # mypy is clean as of v1.0.0 and is a blocking gate; ruff still carries pre-existing style debt.
+      - run: mypy src/rootlens --ignore-missing-imports
+      - run: ruff check src tests scripts || true
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      # Install the project's optional dependencies first: without them the API/DB/queue tests skip.
+      - run: pip install -e ".[api,db,queue,otel,dev]"
+      # pytest honours [tool.pytest.ini_options].testpaths, which excludes tests/integration (it needs
+      # the disposable Stage 2 stack and raises on missing ROOTLENS_TEST_* variables).
+      - run: PYTHONPATH=src python -m pytest -q
+      - run: python scripts/coverage_report.py --min 85
+      - run: PYTHONPATH=src python -m rootlens evaluate --robustness --out eval-report
+      - uses: actions/upload-artifact@v4
+        with: {name: evaluation-report, path: eval-report}
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres: {image: "postgres:16-alpine", env: {POSTGRES_PASSWORD: ci, POSTGRES_DB: rootlens_test}, ports: ["5432:5432"],
+                 options: "--health-cmd pg_isready --health-interval 5s --health-retries 10"}
+      redis: {image: "redis:7-alpine", ports: ["6379:6379"], options: "--requirepass ci-redis --health-cmd 'redis-cli --no-auth-warning -a ci-redis ping' --health-interval 5s --health-retries 10"}
+    env:
+      ROOTLENS_TEST_DATABASE_URL: postgresql+psycopg://postgres:ci@localhost:5432/rootlens_test
+      ROOTLENS_TEST_REDIS_URL: redis://:ci-redis@localhost:6379/15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -e ".[api,db,queue,dev]"
+      - run: python -m unittest tests.adapters.test_optional_integrations tests.contract.test_memory_adapters -v
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install bandit pip-audit && bandit -r src -ll && pip-audit . || true
+      - uses: gitleaks/gitleaks-action@v2
+        env: {GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}
+  docker:
+    runs-on: ubuntu-latest
+    needs: [lint, unit]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f infra/docker/Dockerfile -t rootlens:ci .

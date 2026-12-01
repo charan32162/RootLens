@@ -1,0 +1,22 @@
+# The image only needs pyproject.toml and src/. Everything else is context noise.
+.env
+.env.*
+!.env.example
+.git
+.github
+.freebuff
+.venv
+venv
+__pycache__
+*.py[cod]
+*.egg-info
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.coverage
+.coverage.*
+htmlcov
+eval-report
+tests
+docs
+node_modules

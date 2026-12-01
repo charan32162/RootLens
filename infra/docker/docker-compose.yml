@@ -1,0 +1,72 @@
+# UNVERIFIED: not run in the offline authoring environment.
+#   cp .env.example .env   # then set the three required secrets
+#   docker compose -f infra/docker/docker-compose.yml --env-file .env up --build
+name: rootlens
+
+x-app: &app
+  build: {context: ../.., dockerfile: infra/docker/Dockerfile}
+  environment: &env
+    ROOTLENS_ENVIRONMENT: ${ROOTLENS_ENVIRONMENT:-development}
+    ROOTLENS_DATABASE_URL: postgresql+psycopg://rootlens:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/rootlens
+    # Redis is password-protected: the URL carries the secret, so it is never logged.
+    ROOTLENS_REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379/0
+    ROOTLENS_JWT_SECRET: ${ROOTLENS_JWT_SECRET:?set ROOTLENS_JWT_SECRET (>=32 chars)}
+    ROOTLENS_LLM_PROVIDER: ${ROOTLENS_LLM_PROVIDER:-mock}
+    ROOTLENS_LLM_MODEL: ${ROOTLENS_LLM_MODEL:-mock-1}
+    ROOTLENS_LLM_API_KEY: ${ROOTLENS_LLM_API_KEY:-}
+    ROOTLENS_LLM_BASE_URL: ${ROOTLENS_LLM_BASE_URL:-https://api.openai.com/v1}
+    ROOTLENS_CLOCK_EPOCH: ${ROOTLENS_CLOCK_EPOCH:?set ROOTLENS_CLOCK_EPOCH (ISO-8601, e.g. 2026-01-01T00:00:00+00:00)}
+    ROOTLENS_SIM_SPEED: ${ROOTLENS_SIM_SPEED:-20}
+    # Documented in .env.example; defaults mirror src/rootlens/config.py.
+    ROOTLENS_MAX_AGENT_STEPS: ${ROOTLENS_MAX_AGENT_STEPS:-60}
+    ROOTLENS_MAX_RETRIES: ${ROOTLENS_MAX_RETRIES:-3}
+    ROOTLENS_MAX_REMEDIATION_ATTEMPTS: ${ROOTLENS_MAX_REMEDIATION_ATTEMPTS:-3}
+    ROOTLENS_MAX_INVESTIGATION_ROUNDS: ${ROOTLENS_MAX_INVESTIGATION_ROUNDS:-2}
+    ROOTLENS_LLM_TIMEOUT_S: ${ROOTLENS_LLM_TIMEOUT_S:-20}
+    ROOTLENS_TOOL_TIMEOUT_S: ${ROOTLENS_TOOL_TIMEOUT_S:-5}
+    ROOTLENS_VERIFY_WAIT_S: ${ROOTLENS_VERIFY_WAIT_S:-60}
+    ROOTLENS_APPROVAL_TTL_S: ${ROOTLENS_APPROVAL_TTL_S:-1800}
+  depends_on:
+    postgres: {condition: service_healthy}
+    redis: {condition: service_healthy}
+  restart: unless-stopped
+
+services:
+  api:
+    <<: *app
+    ports: ["8000:8000"]
+    environment:
+      <<: *env
+      ROOTLENS_CREATE_SCHEMA: "1"          # dev only; use Alembic migrations elsewhere
+      ROOTLENS_BOOTSTRAP_ADMIN_PASSWORD: ${ROOTLENS_BOOTSTRAP_ADMIN_PASSWORD:?set ROOTLENS_BOOTSTRAP_ADMIN_PASSWORD}
+  worker:                                   # owns the simulated environment, runs the agent
+    <<: *app
+    command: ["python", "-m", "rootlens.integrations.worker"]
+    # The API owns schema creation (ROOTLENS_CREATE_SCHEMA) in this dev validation setup; /readyz only
+    # succeeds once the schema exists, so this removes the worker's fresh-volume startup race.
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      api: {condition: service_healthy}
+    healthcheck: {disable: true}
+  postgres:
+    image: postgres:16-alpine
+    environment: {POSTGRES_USER: rootlens, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}", POSTGRES_DB: rootlens}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U rootlens"], interval: 5s, timeout: 3s, retries: 10}
+  redis:
+    image: redis:7-alpine
+    # AOF with a persistent volume: queued incidents and the consumer-group pending list survive a
+    # restart or container recreation. everysec bounds loss to ~1s on an OS/host crash; it is not
+    # zero-loss (see docs/REDIS_DURABILITY.md, which explains the trade-off against `always`).
+    # requirepass: an unauthenticated Redis on a shared network is a remote-write queue for anyone.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec",
+              "--aof-use-rdb-preamble", "yes", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD}"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    volumes: [redisdata:/data]
+    healthcheck: {test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"],
+                  interval: 5s, timeout: 3s, retries: 10}
+volumes:
+  pgdata: {}
+  redisdata: {}

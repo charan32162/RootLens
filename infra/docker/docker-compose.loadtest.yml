@@ -1,0 +1,105 @@
+# Stage 5 disposable load-test stack. SEPARATE from both the development stack
+# (`infra/docker/docker-compose.yml`, project `rootlens`) and the Stage 2 integration stack
+# (`docker-compose.integration.yml`, project `rootlens-stage2-it`).
+#
+#   docker compose -f infra/docker/docker-compose.loadtest.yml -p rootlens-stage5-load \
+#     up -d --build --wait postgres-load redis-load api-load worker-load
+#
+# Properties:
+# - project `rootlens-stage5-load`; loopback-only ports 55433 / 56380 / 18001 (all verified free)
+# - PostgreSQL data is tmpfs: removing the containers discards it, and no named volume holds it
+# - Redis keeps a named disposable volume so an in-place restart can be tested (AOF `always`)
+# - credentials below are load-test-only literals; the development `.env` is never read
+# - telemetry and executor are the in-process simulator: no external system is contacted
+# - workers are scaled with `--scale worker-load=N` (no host port, no container_name)
+# - `down -v` is deliberately NOT part of any Stage 5 command; see docs/STAGE5_LOAD_TEST_PLAN.md
+name: rootlens-stage5-load
+
+x-load-app: &load-app
+  build: {context: ../.., dockerfile: infra/docker/Dockerfile}
+  environment: &load-env
+    ROOTLENS_ENVIRONMENT: test
+    ROOTLENS_DATABASE_URL: postgresql+psycopg://rootlens_load:stage5-load-only-postgres@postgres-load:5432/rootlens_stage5_load
+    ROOTLENS_REDIS_URL: redis://:stage5-load-only-redis@redis-load:6379/0
+    ROOTLENS_JWT_SECRET: stage5-load-only-jwt-secret-0123456789
+    ROOTLENS_BOOTSTRAP_ADMIN_PASSWORD: stage5-load-only-admin
+    ROOTLENS_LLM_PROVIDER: mock
+    ROOTLENS_LLM_MODEL: mock-1
+    ROOTLENS_CLOCK_EPOCH: "2026-01-01T00:00:00+00:00"
+    ROOTLENS_SIM_SPEED: "20"
+    # Load-test-only timings: a crash/takeover experiment otherwise waits a full minute.
+    # Production defaults (lock_ttl 60, renew 20, visibility 60) are untouched.
+    ROOTLENS_QUEUE_LOCK_TTL_S: "15"
+    ROOTLENS_QUEUE_LOCK_RENEW_S: "5"
+    ROOTLENS_QUEUE_VISIBILITY_TIMEOUT_S: "10"
+    ROOTLENS_QUEUE_RECONCILE_INTERVAL_S: "10"
+    ROOTLENS_QUEUE_RECONCILE_STALE_S: "20"
+    ROOTLENS_QUEUE_OUTBOX_LEASE_S: "15"
+    ROOTLENS_QUEUE_OUTBOX_PRUNE_INTERVAL_S: "600"
+    # 36000 simulated seconds = 1800 real seconds at speed 20: approvals cannot expire mid-run.
+    ROOTLENS_APPROVAL_TTL_S: "36000"
+    ROOTLENS_VERIFY_WAIT_S: "60"
+  depends_on:
+    postgres-load: {condition: service_healthy}
+    redis-load: {condition: service_healthy}
+  restart: "no"                      # an experiment must see the failure, not a silent auto-restart
+
+services:
+  postgres-load:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: rootlens_load
+      POSTGRES_PASSWORD: stage5-load-only-postgres
+      POSTGRES_DB: rootlens_stage5_load
+    ports: ["127.0.0.1:55433:5432"]
+    tmpfs: [/var/lib/postgresql/data]      # disposable by construction: no volume to protect or delete
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rootlens_load -d rootlens_stage5_load"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    # Bounded so a 100-incident run measures the application, not an unbounded server.
+    command: ["postgres", "-c", "max_connections=200", "-c", "log_min_duration_statement=250"]
+
+  redis-load:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "yes", "--appendfsync", "always",
+              "--aof-use-rdb-preamble", "yes", "--requirepass", "stage5-load-only-redis"]
+    environment:
+      REDIS_PASSWORD: stage5-load-only-redis
+    ports: ["127.0.0.1:56380:6379"]
+    volumes: [loadtest-redis-data:/data]
+    healthcheck:
+      # REDISCLI_AUTH keeps the password out of the healthcheck process argv.
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  api-load:
+    <<: *load-app
+    ports: ["127.0.0.1:18001:8000"]
+    environment:
+      <<: *load-env
+      ROOTLENS_CREATE_SCHEMA: "1"          # disposable schema; the dev/integration path uses Alembic
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/readyz',timeout=2)\""]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  worker-load:
+    <<: *load-app
+    command: ["python", "-m", "rootlens.integrations.worker"]
+    # The worker deliberately propagates schema errors instead of retrying them, so it must start
+    # only after the API has created the schema and /readyz answers. (Kubernetes has no equivalent
+    # gate; see docs/STAGE5_KUBERNETES_VALIDATION.md.)
+    depends_on:
+      postgres-load: {condition: service_healthy}
+      redis-load: {condition: service_healthy}
+      api-load: {condition: service_healthy}
+    healthcheck: {disable: true}
+
+volumes:
+  loadtest-redis-data: {}

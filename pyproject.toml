@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rootlens"
+version = "1.0.0"
+description = "RootLens - Autonomous AI Incident Response & Root Cause Analysis Platform (dependency-light, fully tested core)"
+requires-python = ">=3.12"
+dependencies = []          # core is standard-library only
+
+[project.optional-dependencies]
+api = ["fastapi>=0.110", "uvicorn>=0.29", "pydantic>=2.6", "httpx>=0.27"]
+db = ["sqlalchemy>=2.0", "alembic>=1.13", "psycopg[binary]>=3.1"]
+queue = ["redis>=5.0"]
+agent = ["langgraph>=0.2"]
+otel = ["opentelemetry-sdk>=1.24", "opentelemetry-exporter-otlp>=1.24"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.4", "mypy>=1.9", "coverage>=7"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+# Keep the normal unit suite independent of Docker. The mandatory integration
+# profile runs `pytest tests/integration ...` explicitly.
+testpaths = ["tests/unit", "tests/agent", "tests/simulation", "tests/contract", "tests/adapters"]
+markers = ["integration: requires the disposable PostgreSQL/Redis/API stack"]

@@ -1,0 +1,156 @@
+# UNVERIFIED: not applied to a cluster. This is a starting point, NOT a claim of production-readiness.
+# PostgreSQL/Redis below are single-replica DEV conveniences; use managed services (RDS/ElastiCache) in real deployments.
+apiVersion: v1
+kind: Namespace
+metadata: {name: rootlens}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: rootlens-config, namespace: rootlens}
+data:
+  ROOTLENS_ENVIRONMENT: "production"
+  ROOTLENS_LLM_PROVIDER: "mock"            # set "openai" + ROOTLENS_LLM_MODEL/BASE_URL for a real model
+  ROOTLENS_LLM_MODEL: "mock-1"
+  # The Redis URL (with its password) lives in the Secret below; production refuses a URL without one.
+  # This in-cluster dev Redis has no TLS, so the TLS requirement is explicitly waived for it.
+  ROOTLENS_REDIS_REQUIRE_TLS: "0"
+  ROOTLENS_SIM_SPEED: "20"
+  ROOTLENS_CLOCK_EPOCH: "2026-01-01T00:00:00+00:00"
+---
+# TEMPLATE ONLY - create the real secret out-of-band (kubectl create secret / External Secrets / SOPS). Never commit values.
+apiVersion: v1
+kind: Secret
+metadata: {name: rootlens-secrets, namespace: rootlens}
+type: Opaque
+stringData:
+  ROOTLENS_DATABASE_URL: "postgresql+psycopg://rootlens:CHANGE_ME@postgres:5432/rootlens"
+  ROOTLENS_JWT_SECRET: "CHANGE_ME_TO_A_RANDOM_STRING_OF_AT_LEAST_32_CHARS"
+  ROOTLENS_LLM_API_KEY: ""
+  POSTGRES_PASSWORD: "CHANGE_ME"
+  ROOTLENS_REDIS_URL: "redis://:CHANGE_ME@redis:6379/0"
+  REDIS_PASSWORD: "CHANGE_ME"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: rootlens-api, namespace: rootlens, labels: {app: rootlens-api}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: rootlens-api}}
+  template:
+    metadata: {labels: {app: rootlens-api}}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: api
+          image: rootlens:0.1.0
+          ports: [{containerPort: 8000}]
+          envFrom: [{configMapRef: {name: rootlens-config}}, {secretRef: {name: rootlens-secrets}}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 192Mi}, limits: {cpu: "1", memory: 512Mi}}
+          startupProbe: {httpGet: {path: /healthz, port: 8000}, failureThreshold: 30, periodSeconds: 2}
+          livenessProbe: {httpGet: {path: /healthz, port: 8000}, periodSeconds: 10, timeoutSeconds: 2}
+          readinessProbe: {httpGet: {path: /readyz, port: 8000}, periodSeconds: 5, timeoutSeconds: 2}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: rootlens-worker, namespace: rootlens, labels: {app: rootlens-worker}}
+spec:
+  replicas: 1          # owns the in-process simulator; keep 1 while telemetry/executor are the simulator
+  selector: {matchLabels: {app: rootlens-worker}}
+  template:
+    metadata: {labels: {app: rootlens-worker}}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: worker
+          image: rootlens:0.1.0
+          command: ["python", "-m", "rootlens.integrations.worker"]
+          envFrom: [{configMapRef: {name: rootlens-config}}, {secretRef: {name: rootlens-secrets}}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "1", memory: 768Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: rootlens-api, namespace: rootlens}
+spec:
+  selector: {app: rootlens-api}
+  ports: [{port: 80, targetPort: 8000}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: rootlens
+  namespace: rootlens
+  annotations: {nginx.ingress.kubernetes.io/proxy-buffering: "off"}   # keep SSE streams flowing
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: rootlens.example.com
+      http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: rootlens-api, port: {number: 80}}}}]}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: rootlens-api, namespace: rootlens}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: rootlens-api}
+  minReplicas: 2
+  maxReplicas: 6
+  metrics: [{type: Resource, resource: {name: cpu, target: {type: Utilization, averageUtilization: 70}}}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: rootlens-api, namespace: rootlens}
+spec: {minAvailable: 1, selector: {matchLabels: {app: rootlens-api}}}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: postgres, namespace: rootlens}
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - {name: POSTGRES_USER, value: rootlens}
+            - {name: POSTGRES_DB, value: rootlens}
+            - {name: POSTGRES_PASSWORD, valueFrom: {secretKeyRef: {name: rootlens-secrets, key: POSTGRES_PASSWORD}}}
+          ports: [{containerPort: 5432}]
+          readinessProbe: {exec: {command: ["pg_isready", "-U", "rootlens"]}, periodSeconds: 5}
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 5Gi}}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres, namespace: rootlens}
+spec: {selector: {app: postgres}, ports: [{port: 5432}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: redis, namespace: rootlens}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: redis}}
+  template:
+    metadata: {labels: {app: redis}}
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["--appendonly", "yes", "--requirepass", "$(REDIS_PASSWORD)"]
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom: {secretKeyRef: {name: rootlens-secrets, key: REDIS_PASSWORD}}
+          ports: [{containerPort: 6379}]
+          readinessProbe: {exec: {command: ["sh", "-c", "redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" ping"]}, periodSeconds: 5}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: redis, namespace: rootlens}
+spec: {selector: {app: redis}, ports: [{port: 6379}]}
