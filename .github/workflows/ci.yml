@@ -1,4 +1,5 @@
-# UNVERIFIED: workflow syntax has not been executed on GitHub. Free runners only.
+# The updated P0 workflow has not run on GitHub yet (syntax checked locally).
+# The previous main-branch workflow passed on GitHub as run 46589602773.
 name: ci
 on: {push: {branches: [main]}, pull_request: {}}
 permissions: {contents: read}
@@ -10,7 +11,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - run: python scripts/lint.py                       # stdlib checks: cycles, layering, unused imports, markers
-      - run: pip install ruff mypy
+      - run: pip install -c requirements.lock ruff mypy
       # mypy is clean as of v1.0.0 and is a blocking gate; ruff still carries pre-existing style debt.
       - run: mypy src/rootlens --ignore-missing-imports
       - run: ruff check src tests scripts || true
@@ -20,10 +21,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
-      # Install the project's optional dependencies first: without them the API/DB/queue tests skip.
-      - run: pip install -e ".[api,db,queue,otel,dev]"
+      # Install from the exact version lock: without the optional dependencies the API/DB/queue tests skip.
+      - run: pip install -c requirements.lock -e ".[api,db,queue,otel,agent,dev]"
       # pytest honours [tool.pytest.ini_options].testpaths, which excludes tests/integration (it needs
-      # the disposable Stage 2 stack and raises on missing ROOTLENS_TEST_* variables).
+      # the disposable stack and raises on missing ROOTLENS_TEST_* variables).
       - run: PYTHONPATH=src python -m pytest -q
       - run: python scripts/coverage_report.py --min 85
       - run: PYTHONPATH=src python -m rootlens evaluate --robustness --out eval-report
@@ -31,42 +32,36 @@ jobs:
         with: {name: evaluation-report, path: eval-report}
   integration:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_PASSWORD: ci
-          POSTGRES_DB: rootlens_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready"
-          --health-interval 5s
-          --health-retries 10
-
+    timeout-minutes: 30
     env:
-      ROOTLENS_TEST_DATABASE_URL: postgresql+psycopg://postgres:ci@localhost:5432/rootlens_test
-      ROOTLENS_TEST_REDIS_URL: redis://:ci-redis@localhost:6379/15
+      ROOTLENS_TEST_DATABASE_URL: postgresql+psycopg://rootlens_test@127.0.0.1:55432/rootlens_stage2_contract_test
+      ROOTLENS_TEST_APP_DATABASE_URL: postgresql+psycopg://rootlens_test@127.0.0.1:55432/rootlens_stage2_app_test
+      ROOTLENS_TEST_REDIS_PASSWORD: stage2-test-only-redis
+      ROOTLENS_TEST_REDIS_URL: redis://:stage2-test-only-redis@127.0.0.1:56379/15
+      ROOTLENS_TEST_APP_REDIS_URL: redis://:stage2-test-only-redis@127.0.0.1:56379/0
+      ROOTLENS_TEST_API_URL: http://127.0.0.1:18000
+      ROOTLENS_TEST_ADMIN_PASSWORD: stage2-test-only-admin
+      ROOTLENS_TEST_REQUIRE_ISOLATED_HOST: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
-      # GitHub's `services` cannot pass a command to the image and `--requirepass` is not a
-      # `docker create` flag (it made the service fail with exit code 125), so the
-      # password-protected Redis that ROOTLENS_TEST_REDIS_URL expects is started here.
-      - name: Start password-protected Redis
-        run: |
-          docker run -d --name ci-redis -p 6379:6379 redis:7-alpine redis-server --requirepass ci-redis
-          for _ in $(seq 1 30); do
-            if docker exec ci-redis redis-cli --no-auth-warning -a ci-redis ping 2>/dev/null | grep -q PONG; then
-              exit 0
-            fi
-            sleep 1
-          done
-          docker logs ci-redis
-          exit 1
-      - run: pip install -e ".[api,db,queue,dev]"
-      - run: python -m unittest tests.adapters.test_optional_integrations tests.contract.test_memory_adapters -v
+      - run: pip install -c requirements.lock -e ".[api,db,queue,otel,agent,dev]"
+      # Start the same disposable Compose stack used by scripts/run_integration_tests.cmd:
+      # loopback-only ports 55432/56379/18000, tmpfs PostgreSQL, password-protected Redis, separate project.
+      - name: Start isolated integration stack
+        run: >-
+          docker compose -f infra/docker/docker-compose.integration.yml
+          --project-name rootlens-stage2-it
+          up -d --build --wait postgres-test redis-test api-test worker-test
+      - name: Run complete integration suite
+        run: python -m pytest tests/integration tests/adapters/test_optional_integrations.py -v --tb=short
+      - name: Stop isolated integration stack
+        if: always()
+        run: >-
+          docker compose -f infra/docker/docker-compose.integration.yml
+          --project-name rootlens-stage2-it
+          down --remove-orphans
   security:
     runs-on: ubuntu-latest
     steps:
