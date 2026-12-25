@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 
-from rootlens.enums import IncidentState
+from rootlens.enums import ApprovalStatus, IncidentState
 from rootlens.models import (
     AgentRun,
     Approval,
@@ -53,6 +53,15 @@ class Repository(Protocol):
     def save_plan(self, plan: RemediationPlan) -> None: ...
     def plans(self, incident_id: str) -> list[RemediationPlan]: ...
     def save_approval(self, approval: Approval) -> None: ...
+    def transition_approval(self, approval_id: str, *, expected: ApprovalStatus, status: ApprovalStatus,
+                            decided_by: str | None = None, decided_at: datetime | None = None,
+                            comment: str | None = None) -> bool:
+        """Atomically move an approval from `expected` to `status` only if it is still `expected`.
+
+        Returns True when this caller won the transition. Returns False when the current status differs.
+        Raises NotFoundError when the approval id does not exist.
+        """
+        ...
     def get_approval(self, approval_id: str) -> Approval: ...
     def approvals(self, incident_id: str) -> list[Approval]: ...
     def add_tool_call(self, record: ToolCallRecord) -> None: ...

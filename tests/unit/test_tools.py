@@ -212,6 +212,54 @@ class ApprovalBinding(unittest.TestCase):
         a = self.request(); self.s.clock.advance(self.s.settings.limits.approval_ttl_s + 1)
         self.assertEqual([x.id for x in self.s.approvals.expire_stale("inc-x")], [a.id])
 
+    def test_concurrent_decisions_have_one_winner_and_matching_audit(self):
+        import threading
+
+        from rootlens.approvals import ApprovalService
+        a = self.request()
+        services = [ApprovalService(self.s.repo, self.s.rt, self.s.audit,
+                                    self.s.settings.limits.approval_ttl_s) for _ in range(2)]
+        barrier = threading.Barrier(2)
+        original_get = self.s.repo.get_approval
+
+        def synchronized_get(approval_id):
+            result = original_get(approval_id)
+            if approval_id == a.id and result.status == ApprovalStatus.PENDING:
+                try:
+                    barrier.wait(timeout=5)
+                except threading.BrokenBarrierError:
+                    pass
+            return result
+
+        self.s.repo.get_approval = synchronized_get
+        winners, errors = [], []
+        principals = [Principal("alice", Role.OPERATOR), Principal("bob", Role.OPERATOR)]
+
+        def worker(index):
+            try:
+                winners.append((index, services[index].decide(
+                    a.id, principals[index], index == 0, "approved" if index == 0 else "rejected")))
+            except ApprovalError as exc:
+                errors.append(str(exc))
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(2)]
+        [t.start() for t in threads]
+        [t.join(timeout=10) for t in threads]
+
+        self.assertEqual(len(winners), 1)
+        self.assertEqual(len(errors), 1)
+        winner_index, returned = winners[0]
+        stored = self.s.repo.get_approval(a.id)
+        expected_status = ApprovalStatus.APPROVED if winner_index == 0 else ApprovalStatus.REJECTED
+        self.assertEqual(stored.status, expected_status)
+        self.assertEqual(stored.decided_by, principals[winner_index].id)
+        self.assertEqual(returned.status, stored.status)
+        decisions = self.s.audit.records("inc-x", "approval_decision")
+        self.assertEqual(len(decisions), 1)
+        self.assertEqual(decisions[0]["actor"], stored.decided_by)
+        self.assertEqual(decisions[0]["outcome"], "approved" if winner_index == 0 else "rejected")
+        self.assertEqual(decisions[0]["details"]["comment"], stored.comment)
+
 
 class ToolBehaviourOnScenarios(unittest.TestCase):
     def call(self, s, tool, args):

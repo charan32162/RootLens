@@ -149,6 +149,25 @@ class RepositoryContract:
         with self.assertRaises(NotFoundError):
             self.repo.get_approval("ghost")
 
+    def test_transition_approval_is_conditional_and_keeps_only_winners_fields(self):
+        self._ensure_incident()
+        a = Approval("ap3", "inc-1", "p1", "a1", "fp3", "simulate_rollback", {"service": "x"}, RiskLevel.HIGH_RISK,
+                     T0, T0 + timedelta(hours=1))
+        self.repo.save_approval(a)
+        self.assertTrue(self.repo.transition_approval(
+            "ap3", expected=ApprovalStatus.PENDING, status=ApprovalStatus.APPROVED,
+            decided_by="alice", decided_at=T0, comment="approved"))
+        self.assertFalse(self.repo.transition_approval(
+            "ap3", expected=ApprovalStatus.PENDING, status=ApprovalStatus.REJECTED,
+            decided_by="bob", decided_at=T0, comment="late rejection"))
+        got = self.repo.get_approval("ap3")
+        self.assertEqual((got.status, got.decided_by, got.comment), (ApprovalStatus.APPROVED, "alice", "approved"))
+        self.assertTrue(self.repo.transition_approval(
+            "ap3", expected=ApprovalStatus.APPROVED, status=ApprovalStatus.EXPIRED))
+        self.assertEqual(self.repo.get_approval("ap3").status, ApprovalStatus.EXPIRED)
+        with self.assertRaises(NotFoundError):
+            self.repo.transition_approval("ghost", expected=ApprovalStatus.PENDING, status=ApprovalStatus.EXPIRED)
+
     def test_consume_approval_is_atomic_and_single_use(self):
         self._ensure_incident()
         a = Approval("ap2", "inc-1", "p1", "a1", "fp2", "simulate_rollback", {"service": "x"}, RiskLevel.HIGH_RISK,
