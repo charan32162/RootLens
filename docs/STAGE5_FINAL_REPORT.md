@@ -6,6 +6,14 @@ outbox stress, infrastructure failure injection, plus CI, coverage, Kubernetes a
 **Rule followed throughout:** every claim below is labelled `executed`, `verified`, `static`,
 `simulated` or `not tested`; no number appears without an artifact or a command that produced it.
 
+> **P0 addendum (2026-12-24, branch `feature/rootlens-v2-foundation`):** C1 is fixed in the
+> CI workflow (the integration job now runs the complete suite on the isolated Compose stack);
+> C5 is partly fixed with `requirements.lock` and pyproject upper bounds. Masked lint/security
+> gates, action SHA pinning, hash-locked dependencies and the build-only Docker job remain
+> open for P1. The previous `main` branch workflow ran successfully on GitHub (run 46589602773);
+> the updated P0 workflow is not yet verified on GitHub. The Stage 5 measurements below remain
+> historical records and are not superseded except where this note says so.
+
 ---
 
 ## A. Purpose
@@ -32,7 +40,7 @@ degrade safely?** Concretely, five questions that prose cannot answer:
 | Failure scenarios | `pg-pause`, `redis-pause`, `worker-kill`, `pg-restart`, `combined`, `api-restart`, `pg-connections` | executed |
 | A/B benchmark of the changed read path | `scripts/stage5_scan_bench.py`, 25 iterations | executed |
 | Unit tests / coverage / lint | pytest, `scripts/coverage_report.py`, `scripts/lint.py`, ruff, mypy | executed |
-| CI workflow | read + locally reproduced its commands; **GitHub Actions never ran** | static + executed locally |
+| CI workflow | read + locally reproduced its commands; **no GitHub Actions run existed at the Stage 5 audit** (the previous `main` workflow later passed on GitHub as run 46589602773; updated P0 workflow not yet verified) | static + executed locally |
 | Kubernetes manifest | read line by line; **never applied to a cluster** | static |
 | Security review | code reading + runtime observations from the load runs; no pen-test, no CVE scan | static + executed |
 
@@ -212,8 +220,9 @@ Full detail: `docs/STAGE5_CI_VALIDATION.md`. Two defects were reproduced locally
 Not fixed, documented as C1–C5: the `integration` job never invokes the integration suite (its
 environment cannot satisfy `tests/integration/conftest.py`); `ruff`/`mypy` are masked by `|| true`
 (127 findings / 47 errors); `bandit`/`pip-audit` are masked and not installed; the `docker` job builds
-but never runs the image; actions and dependencies are unpinned. **No GitHub Actions run exists for
-this checkout — the workflow itself is `not tested` on GitHub.**
+but never runs the image; actions and dependencies are unpinned. **At the Stage 5 audit no GitHub
+Actions run existed for this revision; the previous `main` workflow later passed on GitHub (run
+46589602773), but the updated P0 workflow is still `not tested` on GitHub.**
 
 ---
 
@@ -349,7 +358,7 @@ container on that port; it was left running.
 - **`pg-restart` measures tmpfs data loss**, not a connection reset; `pg-connections` covers the
   latter.
 - **No soak test:** the longest run was 8 minutes of offered load.
-- **No GitHub Actions run, no cluster, no CVE scan, no penetration test.**
+- **No GitHub Actions run at the Stage 5 audit (a later `main` run, 46589602773, succeeded; the updated P0 workflow is not yet verified), no cluster, no CVE scan, no penetration test.**
 
 ---
 
@@ -379,9 +388,10 @@ touched.
 
 ## V. What this stage did not prove
 
-Explicitly **not tested**: GitHub Actions execution, any Kubernetes behaviour, real-provider failure
-handling, network partitions, disk-full, clock skew, TLS, dependency CVEs, a soak run, and recovery
-from schema loss without an operator. Those are named here so that nothing above is read as broader
+Explicitly **not tested**: GitHub Actions execution of the Stage 5/P0 workflow (the previous `main`
+branch run 46589602773 succeeded; the updated P0 workflow has not run on GitHub), any Kubernetes
+behaviour, real-provider failure handling, network partitions, disk-full, clock skew, TLS,
+dependency CVEs, a soak run, and recovery from schema loss without an operator. Those are named here so that nothing above is read as broader
 than it is.
 
 ---

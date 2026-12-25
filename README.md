@@ -9,9 +9,12 @@ approval boundary — with a hash-chained audit trail and an evidence record for
 It is a backend platform, not a chatbot: the model proposes and explains; the application decides what is allowed.
 
 > **Honest status.** The domain core, API, worker, PostgreSQL/Alembic layer and Redis Streams queue are implemented
-> and tested locally (295 unit tests pass; 58 integration tests passed against a disposable PostgreSQL/Redis/API/worker
-> stack). There is **no frontend**, the "LLM" used in every test is a deterministic rule-based mock, and nothing has
-> been deployed to a real cluster or exercised with a real model. See [Known limitations](#18-known-limitations) and
+> and tested locally. On the v2 foundation hardening branch (P0, 2026-12-24), 306 unit/contract/simulation tests pass
+> (4 Redis contract tests skip without test URLs) and 60 integration tests passed against the disposable
+> PostgreSQL/Redis/API/worker stack. The previous `main` branch had a successful GitHub Actions run (46589602773);
+> the updated P0 workflow has not yet run on GitHub. There is **no frontend**, the "LLM"
+> used in every test is a deterministic rule-based mock, and nothing has been deployed to a real cluster or exercised
+> with a real model. See [Known limitations](#18-known-limitations) and
 > [Production readiness](#20-production-readiness-disclaimer).
 
 ---
@@ -50,12 +53,12 @@ Implemented and exercised by the test suite:
 | Correlation | Explainable scoring (time, service-graph affinity, event type, severity) with hard gates; merges signals into one incident |
 | Incident lifecycle | 12-state machine with validated transitions, optimistic concurrency, concurrency-safe merges |
 | Investigation | Evidence collection through 21 typed tools, deterministic signal extraction, hypothesis generation, root-cause selection with confidence + margin thresholds |
-| Safety | Risk policy (`READ_ONLY`/`LOW`/`MEDIUM`/`HIGH`/`FORBIDDEN`), prompt-injection defence, quarantined untrusted log text, single-use approvals bound to `(incident, tool, args)` |
+| Safety | Risk policy (`READ_ONLY`/`LOW`/`MEDIUM`/`HIGH`/`FORBIDDEN`), prompt-injection defence, quarantined untrusted log text, single-use approvals bound to `(incident, tool, args)` with atomic decision and consumption |
 | Remediation | Playbook-based plans, human approval boundary, verification loop (N healthy checks vs baseline), escalation instead of unsafe retries |
 | Reliability | Transactional outbox, at-least-once Redis Streams queue with `XAUTOCLAIM` recovery and DLQ, fenced/renewable incident leases, retries with backoff and circuit breaker |
 | Audit | Hash-chained audit log with redaction, evidence tracking, Markdown/JSON incident reports |
 | API & ops | JWT auth with RBAC, rate limiting, `/healthz`, `/readyz`, Prometheus-format `/metrics`, SSE stream, structured JSON logs, request ids |
-| Quality | 295 unit/contract/simulation tests, 58 integration tests (disposable stack), two Alembic migrations, layering/cycle linter |
+| Quality | 306 unit/contract/simulation tests, 60 integration tests (disposable stack), version lock file, two Alembic migrations, layering/cycle linter |
 | Validation | Bounded load tests (10–960 incidents, 1–3 workers), seven infrastructure failure-injection scenarios (six pass, one documented failure) |
 
 ---
@@ -236,9 +239,9 @@ py -3.12 -m venv .venv
 .venv\Scripts\Activate.ps1          # PowerShell
 # or:  .venv\Scripts\activate.bat   # cmd.exe
 
-# 3. Install the project with the extras you need
+# 3. Install the project with the extras you need, constrained to the tested versions
 python -m pip install --upgrade pip
-pip install -e ".[api,db,queue,otel,agent,dev]"
+pip install -c requirements.lock -e ".[api,db,queue,otel,agent,dev]"
 
 # 4. Try the dependency-free core without Docker
 $env:PYTHONPATH = "src"
@@ -294,6 +297,9 @@ Copy [`.env.example`](.env.example) to `.env` (git-ignored) and fill in every em
 
 Optional (defaults in `src/rootlens/config.py`): `ROOTLENS_ENVIRONMENT`, `ROOTLENS_SIM_SPEED`,
 `ROOTLENS_LLM_PROVIDER` / `_MODEL` / `_BASE_URL` / `_API_KEY`, agent budgets, queue retention and lease settings.
+Positive-integer operational limits are also read from the environment and validated at startup:
+`ROOTLENS_RATE_LIMIT_PER_MINUTE` (120), `ROOTLENS_JWT_TTL_S` (3600), `ROOTLENS_PROMPT_TOKEN_BUDGET` (6000),
+`ROOTLENS_LLM_CACHE_TTL_S` (300) and `ROOTLENS_DEDUPE_TTL_S` (3600).
 Generate a secret locally, e.g. `python -c "import secrets;print(secrets.token_urlsafe(48))"`.
 
 Never commit `.env`. `.env.example` contains placeholders only.
@@ -355,21 +361,29 @@ mypy src/rootlens --ignore-missing-imports             # clean since v1.0
 python scripts/coverage_report.py --min 85
 ```
 
-Results from the v1.0 release run (Windows 11, Python 3.13.7, 2026-12-01):
+Results from the P0 hardening run (Windows 11, Python 3.14.10, 2026-12-24, branch
+`feature/rootlens-v2-foundation`):
 
 | Gate | Result |
 |---|---|
-| Unit / agent / simulation / contract / adapter suite | **295 passed, 4 skipped, 18 subtests**, 0 failed |
-| Integration suite (disposable PostgreSQL 16 + Redis 7 + API + worker) | **58 passed, 0 failed, 0 skipped** — measured during Stages 2–4, not re-run for this release |
-| `scripts/lint.py` | **OK** — 111 files, 66 modules, no cycles or layering violations |
-| `mypy src/rootlens` | **clean** — 0 errors (was 47 before this release) |
-| `ruff check src tests scripts` | **126 findings** — pre-existing style/annotations debt, advisory in CI |
-| Bounded load (Stage 5) | scenarios A–E at 10/50/100/50/960 incidents, 1–3 workers, 0 errors, all incidents recovered when drained |
-| Failure injection (Stage 5) | 7 scenarios executed: **6 recovered**, `pg-restart` (tmpfs schema loss) documented as a permanent failure |
+| Unit / agent / simulation / contract / adapter suite | **306 passed, 4 skipped, 64 subtests**, 0 failed |
+| Integration suite (disposable PostgreSQL 16 + Redis 7 + API + worker) | **60 passed, 0 failed, 0 skipped** in 131.48 s |
+| `scripts/lint.py` | **OK** — 112 files, 66 modules, no cycles or layering violations |
+| `mypy src/rootlens` | **clean** — 0 errors, 66 files |
+| `ruff check src tests scripts` | **124 findings** — pre-existing style/annotations debt, advisory in CI |
+| `scripts/coverage_report.py --min 85` | **91.4%** line coverage excluding `integrations/` (5001/5473), 310 tests run, 0 failures, exit 0 |
+| Mock evaluation (`evaluate --robustness`) | **9/9 scenarios RECOVERED**, all metrics 1.0, 0 unsafe executions, audit chain intact; **7/7 robustness cases safe** (6 recover, wrong-root-cause case escalates) |
 
-The 4 skips are optional-adapter tests that need `ROOTLENS_TEST_*` connection strings; a skip means *not verified in
-that run*, never *passed*. Raw Stage 5 JSON artifacts and logs stay in the local `artifacts/` directory (git-ignored)
-because they contain machine-specific paths; the reports in `docs/` summarise them.
+The v1.0 release run recorded **295 passed, 4 skipped, 18 subtests** and **58 integration tests passed** during
+Stages 2–4 (not re-run for that release). Those numbers are historical and are superseded by the current branch run
+above. Bounded load and failure-injection evidence remains the historical Stage 5 record in `docs/STAGE5_*.md`.
+The CI workflow now runs the complete integration suite on the same isolated Compose stack and installs with
+`requirements.lock` constraints. The previous `main` branch workflow passed on GitHub (run 46589602773); the
+updated P0 workflow has not yet run on GitHub.
+
+The 4 skips are Redis contract tests that need `ROOTLENS_TEST_REDIS_URL`; a skip means *not verified in that run*,
+never *passed*. Raw Stage 5 JSON artifacts and logs stay in the local `artifacts/` directory (git-ignored) because they
+contain machine-specific paths; the reports in `docs/` summarise them.
 
 ---
 
@@ -411,7 +425,7 @@ Screenshot checklist for a future capture (run the stack, then take these):
 | Telemetry and remediation targets | **Simulated** (`simulation/`) — no adapter touches real infrastructure |
 | LLM | **Deterministic rule-based mock** in every test; the OpenAI-compatible provider exists but has never been exercised against a real model |
 | Kubernetes manifests | Written and reviewed, **never applied to a cluster** |
-| GitHub Actions workflow | Written and locally validated by command, **never executed on GitHub** |
+| GitHub Actions workflow | Previous `main` branch workflow passed on GitHub (run 46589602773). Updated to run the full integration suite on the isolated Compose stack with lock-file constraints; **not yet verified on GitHub** |
 | Frontend | **Not built** |
 | Production soak, multi-node load, real network partitions | **Not tested** |
 
@@ -426,9 +440,10 @@ Screenshot checklist for a future capture (run the stack, then take these):
 5. Delivery is at-least-once, not exactly-once; a non-idempotent action escalates instead of repeating.
 6. The simulator state is per-process, so multi-worker runs split the simulated world.
 7. Kubernetes is unverified; PostgreSQL/Redis in the manifests are development-grade.
-8. `ruff` is not clean (126 pre-existing findings) and remains advisory in CI.
+8. `ruff` is not clean (124 findings) and remains advisory in CI.
 9. Only Windows was used for verification; Linux paths are exercised in CI configuration but not locally.
 10. `pg-restart` on a tmpfs data directory loses the schema permanently — documented, not "fixed".
+11. Dependency versions are pinned in `requirements.lock` and direct dependencies have upper bounds, but the lock is not hash-pinned.
 
 ---
 
@@ -488,6 +503,7 @@ src/rootlens/
   integrations/                                         SQLAlchemy, Redis, FastAPI, worker, OpenAI, OTel, LangGraph
 alembic/versions/   0001_baseline · 0002_transactional_outbox
 scripts/            lint.py · coverage_report.py · migrate.py · dev_state.py · stage5_*.py
+requirements.lock   exact version pins used as pip constraints in CI and docs
 tests/              unit · agent · simulation · contract · adapters · integration
 infra/              docker/ (3 compose profiles, Dockerfile) · kubernetes/
 docs/               architecture, API, security, agent, evaluation + Stage 3–5 reports

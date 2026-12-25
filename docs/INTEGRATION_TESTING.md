@@ -21,7 +21,7 @@ independent. The wrapper never uses `down -v` and never touches the development 
 
 ## Exact Windows CMD command
 
-From `E:\Downloads\rootlens`:
+From the repository root:
 
 ```cmd
 scripts\run_integration_tests.cmd
@@ -46,8 +46,9 @@ docker compose -f infra\docker\docker-compose.integration.yml --project-name roo
 
 set "ROOTLENS_TEST_DATABASE_URL=postgresql+psycopg://rootlens_test@127.0.0.1:55432/rootlens_stage2_contract_test"
 set "ROOTLENS_TEST_APP_DATABASE_URL=postgresql+psycopg://rootlens_test@127.0.0.1:55432/rootlens_stage2_app_test"
-set "ROOTLENS_TEST_REDIS_URL=redis://127.0.0.1:56379/15"
-set "ROOTLENS_TEST_APP_REDIS_URL=redis://127.0.0.1:56379/0"
+set "ROOTLENS_TEST_REDIS_PASSWORD=stage2-test-only-redis"
+set "ROOTLENS_TEST_REDIS_URL=redis://:stage2-test-only-redis@127.0.0.1:56379/15"
+set "ROOTLENS_TEST_APP_REDIS_URL=redis://:stage2-test-only-redis@127.0.0.1:56379/0"
 set "ROOTLENS_TEST_API_URL=http://127.0.0.1:18000"
 set "ROOTLENS_TEST_ADMIN_PASSWORD=stage2-test-only-admin"
 set "ROOTLENS_TEST_REQUIRE_ISOLATED_HOST=1"
@@ -92,8 +93,8 @@ exit /b %RC%
   attempts, one scheduled retry per item, and consumer-group self-healing after the
   stream key is lost.
 - `test_60_duplicates.py` proves duplicate events collapse to one incident even when
-  the Redis dedupe key is gone, and that an approval is consumed exactly once on
-  PostgreSQL.
+  the Redis dedupe key is gone, that concurrent approval decisions have exactly one
+  winner on PostgreSQL, and that an approval is consumed exactly once.
 - `test_70_api_startup.py` stops PostgreSQL, restarts the API and proves: liveness 200,
   readiness 503, no restart-count increase (`api_startup_retry` logged), and automatic
   readiness once PostgreSQL returns.
@@ -101,10 +102,12 @@ exit /b %RC%
   and pending entries are still there.
 - `test_90_interruptions.py` terminates real PostgreSQL/Redis connections and
   verifies API/worker recovery.
+- `test_95_stage4.py` covers the transactional outbox, fenced leases, safe stream
+  trimming, Redis AUTH, outbox claim exclusivity, and publish-outage recovery.
 
-## Last executed result
+## Historical Stage 2 result (2026-11-18)
 
-Run on 2026-11-18 from `E:\Downloads\rootlens`:
+Run from the repository root:
 
 ```text
 collected 34 items
@@ -125,9 +128,9 @@ starting the wrapper. Docker rejected the port binding, the wrapper returned
 exit code `1`, removed the partially created test project, and left the
 development PostgreSQL/Redis digest unchanged.
 
-## Stage 3 result (current)
+## Historical Stage 3 result (2026-11-29)
 
-Run on 2026-11-29 from `E:\Downloads\rootlens`:
+Run from the repository root:
 
 ```text
 collected 49 items
@@ -144,9 +147,9 @@ Log: `artifacts/integration/run-stage3-6.log`. Earlier attempts are kept too
 evidence (worker `SIGKILL` mid-run, recovery after the visibility timeout, duplicate event
 delivery).
 
-## Stage 4 result (current)
+## Historical Stage 4 result (2026-11-29)
 
-Run on 2026-11-29 from `E:\Downloads\rootlens`:
+Run from the repository root:
 
 ```text
 collected 58 items
@@ -174,3 +177,27 @@ Log: `artifacts/integration/run-stage4-3.log`. The nine new tests live in
 Both Redis databases in the test stack now require a password, matching production. The wrapper
 passes authenticated URLs (`redis://:…@127.0.0.1:56379/15` for tests, `/0` for the app) and
 `tests/integration/conftest.py` fails — never skips — if a URL has no password.
+
+## P0 result (current, 2026-12-24)
+
+Run locally on Windows 11, Python 3.14.10, Docker Compose, branch
+`feature/rootlens-v2-foundation`. The same isolated Compose stack (`rootlens-stage2-it`) was
+started with `--build --wait` and the wrapper's environment variables were used:
+
+```text
+60 passed in 131.48s (0:02:11)
+Integration exit code: 0
+```
+
+The 60 items include `tests/integration` and `tests/adapters/test_optional_integrations.py`
+(real PostgreSQL and Redis contracts plus the live HTTP API flow). The first P0 run had one
+failure in `test_95_stage4.py::test_publish_outage_keeps_the_intent_and_recovers_without_losing_the_incident`:
+the test retried `dispatch()` before the outbox retry backoff elapsed on the scaled clock.
+The test now advances the simulated clock by 3 seconds after restoring Redis; assertions are
+unchanged. The final rerun passed 60/60 in 131.48 s.
+
+`.github/workflows/ci.yml` now starts the same isolated Compose stack (`postgres-test`,
+`redis-test`, `api-test`, `worker-test` on loopback ports 55432/56379/18000), runs the same
+complete pytest command, and tears the stack down in an `if: always()` step. The previous
+`main` branch workflow passed on GitHub (run 46589602773), but this updated workflow has **not**
+been executed on GitHub yet; local execution used the same Compose file and command directly.

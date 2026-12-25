@@ -1,8 +1,20 @@
 # Stage 5 — CI Validation
 
+> **P0 addendum (2026-12-24, branch `feature/rootlens-v2-foundation`):** C1 is fixed in
+> `.github/workflows/ci.yml`: the `integration` job now starts the isolated disposable
+> Compose stack (`rootlens-stage2-it`, loopback ports 55432/56379/18000) and runs the
+> complete `tests/integration` suite plus the optional integration adapters, with cleanup
+> in an `if: always()` step. C5 is partly addressed by `requirements.lock` constraints and
+> upper bounds in `pyproject.toml`; action SHA pinning and hash-locked dependencies remain
+> open. C2 (masked ruff/security scans) and C4 (docker build only) remain open for P1.
+> The previous `main` branch workflow ran successfully on GitHub (run 46589602773); the
+> updated P0 workflow is not yet verified on GitHub. Everything below is the historical
+> Stage 5 record and its local measurements.
+
 **Status:** audited, two defects reproduced and fixed, remaining jobs documented as unverified.
-**Evidence class:** commands executed locally on this machine with the project's `.venv`; GitHub
-Actions itself was **not** executed (no workflow run exists for this checkout).
+**Evidence class:** commands executed locally on this machine with the project's `.venv`; at the
+Stage 5 audit no GitHub Actions run existed for that revision. A later `main`-branch run succeeded
+(46589602773); the updated P0 workflow is not yet verified on GitHub.
 
 ## 1. What the workflow declares
 

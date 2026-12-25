@@ -11,7 +11,7 @@ agent · tools · llm · security · ingestion · correlation · state_machine �
 models · enums · errors · ports · telemetry · config · runtime                                   KERNEL (no rootlens imports of upper layers)
 ```
 Rules checked mechanically: no domain module imports `adapters`, `simulation` or `integrations`; no import cycles
-(64 modules checked). Swapping PostgreSQL/Redis/an LLM/real telemetry only touches the composition root.
+(66 modules checked). Swapping PostgreSQL/Redis/an LLM/real telemetry only touches the composition root.
 
 ## Ports (the seams)
 
@@ -28,7 +28,7 @@ Rules checked mechanically: no domain module imports `adapters`, `simulation` or
 
 `tests/contract/contracts.py` defines executable contracts for Repository, KeyValueStore, WorkQueue and AuditSink. They pass
 for the in-memory adapters; the same classes are wired to the SQL/Redis adapters and run against real PostgreSQL 16 and
-Redis 7 in `tests/integration/` (58 passed, 0 skipped, measured in Stages 2–4).
+Redis 7 in `tests/integration/` (60 passed, 0 skipped on the P0 branch, 2026-12-24; 58 passed in the historical Stages 2–4 runs).
 
 ## Life of an event
 
@@ -48,7 +48,9 @@ Redis 7 in `tests/integration/` (58 passed, 0 skipped, measured in Stages 2–4)
    already-leased incidents are skipped; a lease lost mid-run makes the guard refuse further writes (see
    [MULTI_WORKER_SAFETY.md](MULTI_WORKER_SAFETY.md)).
 5. The workflow advances one state handler at a time (below). At `WAITING_FOR_APPROVAL` it **pauses** (no thread blocks);
-   `decide()` + the processor/sweeper resumes it. `reconcile()` rescues incidents lost to a worker crash.
+   `decide()` + the processor/sweeper resumes it. Approval decisions, expiry and consumption use atomic conditional
+   repository updates (`transition_approval` / `consume_approval`), so only one concurrent decision wins.
+   `reconcile()` rescues incidents lost to a worker crash.
 
 ## State machine
 

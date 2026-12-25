@@ -4,6 +4,19 @@ _**v1.0.0 released 2026-12-01.** Package version bumped `0.1.0` → `1.0.0`, `my
 and the repository is published at https://github.com/charan32162/RootLens. The Stage 1–5 evidence below is retained
 unchanged; the only code changes in the release are type-correctness fixes described in §2._
 
+_**v2 foundation P0 hardening (branch `feature/rootlens-v2-foundation`, 2026-12-24).** This branch keeps the v1.0
+architecture and adds atomic conditional approval decisions (`Repository.transition_approval`), validated parsing for
+five operational environment limits, explicit tool idempotency declarations (default `False`), upper bounds plus
+`requirements.lock` constraints, a CI integration job that runs the complete suite on the isolated Compose stack, and
+regression tests for each fix. Current local verification: **306 passed, 4 skipped, 64 subtests** (Docker-free);
+**60 passed** (disposable integration stack, 131.48 s); `mypy` clean (66 files); `scripts/lint.py` OK (112 files, 66
+modules); `ruff` 124 findings (advisory); `scripts/coverage_report.py --min 85` **91.4%** (5001/5473, 310 tests, 0
+failures); mock evaluation 9/9 scenarios `RECOVERED`, 7/7 robustness cases safe, 0 unsafe executions, audit chain
+intact. **Still unverified:** the updated P0 workflow has not run on GitHub (the previous `main` branch had a
+successful GitHub Actions run, 46589602773); the integration suite was verified locally on Windows 11 with
+Python 3.14.10 and Docker Compose, not on a GitHub runner. Stage 1–5 results below are retained as historical
+records except where this note supersedes them._
+
 _Naming history: this project was originally named SentinelAI and was renamed to **RootLens** (package `rootlens`, env prefix `ROOTLENS_`). No functionality changed in the rename._
 
 _Environment of record (updated 2026-11-11): Python 3.13.7 development venv, Docker Compose (PostgreSQL 16, Redis 7), pytest/coverage, and optional FastAPI/SQLAlchemy/Redis extras. See §2 for the current verified baseline and §3 for what remains unverified._
@@ -38,7 +51,7 @@ _Environment of record (updated 2026-11-11): Python 3.13.7 development venv, Doc
 | 28 | Safe stream retention (no `MAXLEN`), Redis AUTH | `integrations/redis_adapters.py config.py infra/` | `test_reliable_queue`, `test_95_stage4` |
 | + | JWT/PBKDF2/RBAC, rate limiter, config, metrics (Prometheus text), JSON logs, tracing port, report (MD/JSON), CLI | `security/ observability.py reporting.py cli.py` | `test_security`, `test_misc` |
 
-## 2. Test results (current local runs, 2026-11-30)
+## 2. Test results (historical v1.0 local runs, 2026-11-30; see the P0 note above for current results)
 
 ```
 $ .venv/Scripts/python.exe -m pytest tests -q --ignore=tests/integration
@@ -54,18 +67,18 @@ $ .venv/Scripts/python.exe -m pytest tests -q --ignore=tests/integration
 | Development data preservation | **unchanged** | PostgreSQL and Redis content digests identical before/after; `2` incidents, `6` events, `85` audit rows retained. Re-checked after every Stage 5 run: PostgreSQL digest identical each time |
 | Stage 5 bounded load (disposable stack) | **scenarios A–E executed** | 10 / 50 / 100 / 50 / 960 incidents at 1–3 workers and concurrency 1–20: every incident `RECOVERED` in the drained runs, outbox 100% `DISPATCHED`, 0 duplicate executed actions, audit chain verified. See [docs/STAGE5_PERFORMANCE_REPORT.md](docs/STAGE5_PERFORMANCE_REPORT.md) |
 | Stage 5 failure injection | **7 scenarios executed: 6 passed, 1 documented failure** | PostgreSQL pause, connection reset and tmpfs restart, Redis pause, worker kill, API restart, combined PostgreSQL+Redis outage on the disposable stack. Every passing scenario recovered with all incidents `RECOVERED`, 0 duplicate actions, one outbox intent each and an intact audit chain; `pg-restart` fails permanently by design (tmpfs loses the schema). See [docs/STAGE5_FAILURE_INJECTION.md](docs/STAGE5_FAILURE_INJECTION.md) |
-| CI unit command after fix | **295 passed, 4 skipped, 18 subtests** | `.github/workflows/ci.yml` now installs the optional dependencies and runs `pytest`; coverage gate 91.9% exits 0. See [docs/STAGE5_CI_VALIDATION.md](docs/STAGE5_CI_VALIDATION.md) |
-| Coverage (`coverage.py --branch`) | **95.5%** (Stage 1 run; 4611 statements, 209 missed; 984 branches, 118 partial) | not re-measured after the Stage 2 test-only changes |
+| CI unit command after fix (Stage 5 historical) | **295 passed, 4 skipped, 18 subtests** | `.github/workflows/ci.yml` installed the optional dependencies and ran `pytest`; coverage gate 91.9% exited 0. See [docs/STAGE5_CI_VALIDATION.md](docs/STAGE5_CI_VALIDATION.md) for the historical record and its P0 addendum |
+| Coverage (`coverage.py --branch`, Stage 1 historical) | **95.5%** (4611 statements, 209 missed; 984 branches, 118 partial) | not re-measured after the Stage 2 test-only changes; current P0 trace estimate is 91.4% above |
 
-* **Stage 5 (current):** the correlation read path was changed from `1 + N` queries per ingest to 2 (measured 48× on the isolated path at 315 open incidents, no measurable end-to-end change at 100 incidents — reported as such). Bounded load, failure injection, CI and Kubernetes audits are in `docs/STAGE5_*.md`, summarised in [docs/STAGE5_FINAL_REPORT.md](docs/STAGE5_FINAL_REPORT.md); raw artifacts are in `artifacts/stage5/`.
-* **Docker-free suite: 241 passed, 0 failed, 4 optional-adapter skips (historical Stage 2 figure; current is 295/4 above).** The integration profile is mandatory when
+* **Stage 5 (historical):** the correlation read path was changed from `1 + N` queries per ingest to 2 (measured 48× on the isolated path at 315 open incidents, no measurable end-to-end change at 100 incidents — reported as such). Bounded load, failure injection, CI and Kubernetes audits are in `docs/STAGE5_*.md`, summarised in [docs/STAGE5_FINAL_REPORT.md](docs/STAGE5_FINAL_REPORT.md); raw artifacts are in `artifacts/stage5/`.
+* **Docker-free suite: 241 passed, 0 failed, 4 optional-adapter skips (historical Stage 2 figure; the v1.0 baseline was 295/4 and the P0 run is 306/4 above).** The integration profile is mandatory when
   requested and fails (never skips) if PostgreSQL, Redis or the live API is unavailable. A skip in the ordinary suite
   still means *not verified in that run*, not passed.
 * **Stage 2 integration: 34 passed, 0 failed, 0 skipped.** The disposable stack used
   `127.0.0.1:55432` PostgreSQL and `127.0.0.1:56379` Redis, with an exact host guard before destructive resets.
-* `python scripts/lint.py` (UTF-8) passes: 111 files, 66 modules, 0 cycles/layering violations. The previous cp1252 crash on Windows was fixed by reading source as UTF-8. `ruff` reports **126 findings** (pre-existing style/annotation debt; Stage 5 scripts are clean) and `mypy` reports **0 errors** since v1.0 (was 47 in 10 files). The 47 were fixed, not suppressed: `reporting.py` loop-variable reuse, `builtin.py` mixed-type `min`, Redis reply decoding, the dialect-specific `insert` import, the LangGraph edge mapping, `MetricsRegistry.inc` calls and the API's optional core (now a typed `DeferredCore` proxy). CI keeps ruff advisory and runs mypy as a blocking step.
-* `coverage.py --branch` → **95.5%** (4611 statements, 209 missed; 984 branches, 118 partial). Lowest files: `bootstrap.py` 47%, `redis_adapters.py` 51%, `fastapi_app.py` 71%, `worker.py` 71%. The old `scripts/coverage_report.py` trace estimate is retained for CI but is not the authoritative number.
-* Evaluation (mock provider, deterministic): 9/9 scenarios `RECOVERED`; classification, root-cause, remediation, verification, approval-correctness all 1.0; 0 unsafe executions; audit chain intact; 7/7 LLM-failure cases safe (6 recover, `llm_wrong_root_cause` correctly **escalates**). **These numbers validate plumbing and safety, not model skill** — scenarios, ground truth and the reasoner share an author (see `docs/EVALUATION.md`).
+* `python scripts/lint.py` (UTF-8) passes: 112 files, 66 modules, 0 cycles/layering violations (P0 run; historical v1.0 was 111 files). The previous cp1252 crash on Windows was fixed by reading source as UTF-8. `ruff` reports **124 findings** on P0 (historical v1.0: 126; pre-existing style/annotation debt) and `mypy` reports **0 errors** since v1.0 (was 47 in 10 files). The 47 were fixed, not suppressed: `reporting.py` loop-variable reuse, `builtin.py` mixed-type `min`, Redis reply decoding, the dialect-specific `insert` import, the LangGraph edge mapping, `MetricsRegistry.inc` calls and the API's optional core (now a typed `DeferredCore` proxy). CI keeps ruff advisory and runs mypy as a blocking step.
+* **Historical Stage 1** `coverage.py --branch` → **95.5%** (4611 statements, 209 missed; 984 branches, 118 partial). Lowest files: `bootstrap.py` 47%, `redis_adapters.py` 51%, `fastapi_app.py` 71%, `worker.py` 71%. The `scripts/coverage_report.py` trace estimate is retained for CI; the P0 run reports **91.4%** (5001/5473, 310 tests, 0 failures, exit 0).
+* Evaluation (mock provider, deterministic; P0 run confirms the historical result): 9/9 scenarios `RECOVERED`; classification, root-cause, remediation, verification, approval-correctness all 1.0; 0 unsafe executions; audit chain intact; 7/7 LLM-failure cases safe (6 recover, `llm_wrong_root_cause` correctly **escalates**). **These numbers validate plumbing and safety, not model skill** — scenarios, ground truth and the reasoner share an author (see `docs/EVALUATION.md`).
 
 ## 3. Remaining unverified areas and limitations
 
@@ -73,8 +86,8 @@ Written, syntax-checked (`py_compile`), YAML-parsed where applicable — **never
 
 | Area | Files | What could be wrong |
 |---|---|---|
-| FastAPI app, SSE stream | `integrations/fastapi_app.py` | API routes, auth and readiness are verified against the live test stack; SSE behind a proxy, CORS/docs policy and multi-replica auth remain unverified. |
-| Alembic | `alembic.ini alembic/env.py` | **no migration generated** (needs a live DB) |
+| FastAPI app, SSE stream | `integrations/fastapi_app.py` | API routes, auth and readiness were verified again against the live test stack in the P0 integration run; SSE behind a proxy, CORS/docs policy and multi-replica auth remain unverified. |
+| Alembic | `alembic.ini alembic/env.py` | Two revisions exist and were verified in Stage 4 (see [docs/STAGE4_TEST_REPORT.md](docs/STAGE4_TEST_REPORT.md)); not re-run in the P0 run. |
 | Redis delivery guarantee | `redis_adapters.py` | **At-least-once** via Streams + consumer group, verified against real Redis (pending, `XAUTOCLAIM`, retry ZSET, DLQ). Still not exactly-once; the legacy `ROOTLENS_QUEUE_MODE=list` adapter remains at-most-once for rollback. See [docs/QUEUE_RELIABILITY_DESIGN.md](docs/QUEUE_RELIABILITY_DESIGN.md). |
 | OpenAI-compatible provider | `openai_provider.py` | request/response shape for your provider; prompt quality with a real model |
 | OpenTelemetry | `otel.py` | exporter wiring |
@@ -82,8 +95,8 @@ Written, syntax-checked (`py_compile`), YAML-parsed where applicable — **never
 | Worker / bootstrap | `worker.py bootstrap.py` | Worker and API run in Compose; real PostgreSQL/Redis processing, outages, restart recovery and **API startup retry** are tested (`/healthz` 200, `/readyz` 503, automatic recovery). See [docs/API_STARTUP_RESILIENCE.md](docs/API_STARTUP_RESILIENCE.md). |
 | Docker, Compose | `infra/docker/*` | Development and disposable integration images built and stacks run locally; Kubernetes/CI image publishing is not verified. |
 | Kubernetes | `infra/kubernetes/rootlens.yaml` | applied to no cluster; Postgres/Redis are dev-grade |
-| CI, pre-commit | `.github/workflows/ci.yml .pre-commit-config.yaml` | Never run on GitHub; local Ruff/mypy have 127/47 findings and CI keeps them advisory (`|| true`). The unit job's discovery bug and the coverage gate were fixed in Stage 5. |
-| `pip install -e .` packaging | `pyproject.toml` | build could not be exercised offline |
+| CI, pre-commit | `.github/workflows/ci.yml .pre-commit-config.yaml` | The previous `main` branch workflow passed on GitHub (run 46589602773); the updated P0 workflow is not yet verified on GitHub. P0 adds the full integration suite on the isolated Compose stack and uses `requirements.lock`; ruff and security scans remain advisory/masked (`|| true`). |
+| Packaging and lock | `pyproject.toml` `requirements.lock` | Direct dependencies have upper bounds and a version lock exists; local install used the existing venv, and a fresh Python 3.12 lock install is unverified until CI runs. |
 
 **Not built at all:** frontend dashboard (SSE endpoint exists in the API layer), real TelemetrySource/ActionExecutor adapters (Prometheus/Loki/Kubernetes), DB-backed user store, Grafana dashboards, interview-prep write-up.
 
@@ -97,6 +110,7 @@ Written, syntax-checked (`py_compile`), YAML-parsed where applicable — **never
 | Agent graph (optional) | `langgraph` | 0.2 |
 | Tracing | `opentelemetry-sdk`, `opentelemetry-exporter-otlp` | 1.24 |
 | Dev | `pytest`, `pytest-asyncio`, `ruff`, `mypy`, `coverage` | 8 · 0.23 · 0.4 · 1.9 · 7 |
+| Reproducible install | `requirements.lock` (exact pins, used as pip constraints) | generated 2026-12-24; direct deps also have upper bounds in `pyproject.toml` |
 | Services/tools | PostgreSQL 16, Redis 7, Docker + Compose v2, kubectl + a cluster, Python 3.12 | |
 | Optional | an OpenAI-compatible endpoint + API key (`ROOTLENS_LLM_API_KEY`) | |
 
@@ -104,7 +118,7 @@ Written, syntax-checked (`py_compile`), YAML-parsed where applicable — **never
 
 ```bash
 python3.12 -m venv .venv && . .venv/bin/activate
-pip install -e ".[api,db,queue,otel,agent,dev]"
+pip install -c requirements.lock -e ".[api,db,queue,otel,agent,dev]"
 
 # 1) static + unit (should now show 0 skipped for sqlalchemy/fastapi; redis/postgres need env vars below)
 python scripts/lint.py && ruff check src tests scripts && mypy src/rootlens --ignore-missing-imports
@@ -118,8 +132,8 @@ export ROOTLENS_TEST_DATABASE_URL=postgresql+psycopg://postgres:ci@localhost:543
 export ROOTLENS_TEST_REDIS_URL=redis://localhost:6379/15
 python -m unittest tests.adapters.test_optional_integrations tests.contract.test_memory_adapters -v   # fix adapters until green
 
-# 3) migrations
-ROOTLENS_DATABASE_URL=$ROOTLENS_TEST_DATABASE_URL alembic revision --autogenerate -m "initial schema" && alembic upgrade head
+# 3) migrations (two revisions already exist)
+ROOTLENS_DATABASE_URL=$ROOTLENS_TEST_DATABASE_URL alembic upgrade head
 
 # 4) full stack
 cp .env.example .env   # set POSTGRES_PASSWORD, ROOTLENS_JWT_SECRET (>=32 chars), ROOTLENS_BOOTSTRAP_ADMIN_PASSWORD
@@ -135,7 +149,7 @@ kubectl apply -f infra/kubernetes/rootlens.yaml && kubectl -n rootlens rollout s
 
 ## 6. Remaining implementation work (priority order)
 
-1. **Verify the integration layer** (steps 1–4 above) and fix what breaks; generate the first Alembic migration; promote CI's tolerant steps to blocking.
+1. **Verify the integration layer** (steps 1–4 above) and fix what breaks; promote CI's tolerant steps to blocking. *P0 branch: the full integration suite is now in CI; reducing ruff/security masking remains P1.*
 2. **Evaluate with a real LLM**: wire `OpenAICompatibleProvider`, tune prompts, add held-out scenarios + telemetry noise, report variance. Decide whether the rule-based reasoner stays as the cross-check.
 3. **Dashboard** (incident list, timeline, evidence/hypotheses, approval buttons) over the REST + SSE API.
 4. **DB-backed users**, token refresh/revocation, TLS/CORS, network policies.
@@ -160,7 +174,7 @@ kubectl apply -f infra/kubernetes/rootlens.yaml && kubectl -n rootlens rollout s
 | Linter's own placeholder rule matched itself | self-check | excluded |
 
 **Known limitations I did *not* fix:** see `docs/SECURITY.md` ("Known gaps") and §3/§6 above — notably thread-based tool timeouts, heuristic injection patterns,
-in-process simulator, in-memory API user store, residual action-idempotency window (a side effect can complete before its record is committed; non-idempotent tools escalate instead of repeating), no schema migrations (`create_all`), single-worker throughput, and Windows-only verification.
+in-process simulator, in-memory API user store, residual action-idempotency window (a side effect can complete before its record is committed; non-idempotent tools escalate instead of repeating), single-worker throughput, and Windows-only verification.
 
 
 ## 8. Integration verification — attempt 1 (historical; superseded)
