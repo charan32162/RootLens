@@ -12,7 +12,7 @@ It is a backend platform, not a chatbot: the model proposes and explains; the ap
 > and tested locally. On the v2 foundation hardening branch (P0, 2026-12-24), 306 unit/contract/simulation tests pass
 > (4 Redis contract tests skip without test URLs) and 60 integration tests passed against the disposable
 > PostgreSQL/Redis/API/worker stack. The previous `main` branch had a successful GitHub Actions run (46589602773);
-> the updated P0 workflow has not yet run on GitHub. There is **no frontend**, the "LLM"
+> the updated P0 workflow passed on GitHub as run 51734300286 (all five jobs: lint, unit, integration, security, docker). There is **no frontend**, the "LLM"
 > used in every test is a deterministic rule-based mock, and nothing has been deployed to a real cluster or exercised
 > with a real model. See [Known limitations](#18-known-limitations) and
 > [Production readiness](#20-production-readiness-disclaimer).
@@ -379,7 +379,7 @@ Stages 2–4 (not re-run for that release). Those numbers are historical and are
 above. Bounded load and failure-injection evidence remains the historical Stage 5 record in `docs/STAGE5_*.md`.
 The CI workflow now runs the complete integration suite on the same isolated Compose stack and installs with
 `requirements.lock` constraints. The previous `main` branch workflow passed on GitHub (run 46589602773); the
-updated P0 workflow has not yet run on GitHub.
+updated P0 workflow passed on GitHub as run 51734300286 (all five jobs green).
 
 The 4 skips are Redis contract tests that need `ROOTLENS_TEST_REDIS_URL`; a skip means *not verified in that run*,
 never *passed*. Raw Stage 5 JSON artifacts and logs stay in the local `artifacts/` directory (git-ignored) because they
@@ -425,7 +425,7 @@ Screenshot checklist for a future capture (run the stack, then take these):
 | Telemetry and remediation targets | **Simulated** (`simulation/`) — no adapter touches real infrastructure |
 | LLM | **Deterministic rule-based mock** in every test; the OpenAI-compatible provider exists but has never been exercised against a real model |
 | Kubernetes manifests | Written and reviewed, **never applied to a cluster** |
-| GitHub Actions workflow | Previous `main` branch workflow passed on GitHub (run 46589602773). Updated to run the full integration suite on the isolated Compose stack with lock-file constraints; **not yet verified on GitHub** |
+| GitHub Actions workflow | Previous `main` branch workflow passed on GitHub (run 46589602773). Updated to run the full integration suite on the isolated Compose stack with lock-file constraints; **verified on GitHub as run 51734300286** (lint, unit, integration, security, docker all passed) |
 | Frontend | **Not built** |
 | Production soak, multi-node load, real network partitions | **Not tested** |
 
@@ -444,6 +444,7 @@ Screenshot checklist for a future capture (run the stack, then take these):
 9. Only Windows was used for verification; Linux paths are exercised in CI configuration but not locally.
 10. `pg-restart` on a tmpfs data directory loses the schema permanently — documented, not "fixed".
 11. Dependency versions are pinned in `requirements.lock` and direct dependencies have upper bounds, but the lock is not hash-pinned.
+12. Approval decisions and their audit records are written in separate transactions; a crash or audit failure between them can leave a decision without an audit record. This is a recorded P1 hardening task (see `PROJECT_STATUS.md` §6).
 
 ---
 
@@ -477,7 +478,7 @@ failure behaviour.
 2. Exercise a real LLM provider, add held-out scenarios and telemetry noise, and report variance.
 3. Read-only telemetry adapters (Prometheus/Loki) and a real executor behind the same policy engine.
 4. DB-backed users with token refresh/revocation, TLS, CORS policy and network policies.
-5. Apply the Kubernetes manifests to a real cluster, add a migration Job, and run the CI workflow on GitHub.
+5. Apply the Kubernetes manifests to a real cluster, add a migration Job, and keep the CI workflow green on `main` after merge.
 6. Soak testing, multi-node load, real network-partition chaos and dependency-version scanning (`pip-audit`, `bandit`).
 7. Index/limit the correlation scan and shard simulator state for multi-worker runs.
 8. Clear the remaining `ruff` debt and promote both linters to blocking in CI.

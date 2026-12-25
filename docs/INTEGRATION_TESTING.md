@@ -199,5 +199,5 @@ unchanged. The final rerun passed 60/60 in 131.48 s.
 `.github/workflows/ci.yml` now starts the same isolated Compose stack (`postgres-test`,
 `redis-test`, `api-test`, `worker-test` on loopback ports 55432/56379/18000), runs the same
 complete pytest command, and tears the stack down in an `if: always()` step. The previous
-`main` branch workflow passed on GitHub (run 46589602773), but this updated workflow has **not**
-been executed on GitHub yet; local execution used the same Compose file and command directly.
+`main` branch workflow passed on GitHub (run 46589602773), and the updated P0 workflow passed on GitHub
+as run 51734300286 (lint, unit, integration, security and docker jobs all green); local execution used the same Compose file and command directly.

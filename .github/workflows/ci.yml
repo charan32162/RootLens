@@ -1,4 +1,4 @@
-# The updated P0 workflow has not run on GitHub yet (syntax checked locally).
+# The updated P0 workflow passed on GitHub as run 51734300286 (all five jobs green).
 # The previous main-branch workflow passed on GitHub as run 46589602773.
 name: ci
 on: {push: {branches: [main]}, pull_request: {}}

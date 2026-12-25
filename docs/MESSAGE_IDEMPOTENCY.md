@@ -38,7 +38,7 @@ costs one round trip to PostgreSQL. Covered by `tests/unit/test_idempotency.py` 
 | Same message delivered twice | second run sees a terminal incident and returns without new state, plan or action |
 | Two workers, one incident | per-incident lock (`incident:{id}`, 600 s TTL); the loser does not ack, so its message stays pending instead of being consumed |
 | Redelivery after a crash | `XAUTOCLAIM` re-claims; the stale lock is taken over explicitly (`break_lock`) because the previous owner missed the visibility timeout |
-| Approval decided twice | `transition_approval` is a single conditional UPDATE (`WHERE status = 'PENDING'`): one decider wins, the loser gets `ApprovalError`, and only the winner writes the `approval_decision` audit record |
+| Approval decided twice | `transition_approval` is a single conditional UPDATE (`WHERE status = 'PENDING'`): one decider wins, the loser gets `ApprovalError`, and only the winner writes the `approval_decision` audit record. The transition and the audit write are separate transactions; making them atomic is a recorded P1 hardening task (see `PROJECT_STATUS.md` §6) |
 | Approval expired or escalation races a decision | expiry and escalation also use the conditional `PENDING -> EXPIRED` transition, so they cannot overwrite an accepted decision |
 | Concurrent state writes | optimistic `version` check → `ConcurrencyError` (409), never a silent overwrite |
 | Event replay after a restart | `event_key` dedupe, as above |

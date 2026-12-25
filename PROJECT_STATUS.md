@@ -12,9 +12,9 @@ regression tests for each fix. Current local verification: **306 passed, 4 skipp
 **60 passed** (disposable integration stack, 131.48 s); `mypy` clean (66 files); `scripts/lint.py` OK (112 files, 66
 modules); `ruff` 124 findings (advisory); `scripts/coverage_report.py --min 85` **91.4%** (5001/5473, 310 tests, 0
 failures); mock evaluation 9/9 scenarios `RECOVERED`, 7/7 robustness cases safe, 0 unsafe executions, audit chain
-intact. **Still unverified:** the updated P0 workflow has not run on GitHub (the previous `main` branch had a
-successful GitHub Actions run, 46589602773); the integration suite was verified locally on Windows 11 with
-Python 3.14.10 and Docker Compose, not on a GitHub runner. Stage 1–5 results below are retained as historical
+intact. **CI verified:** the updated P0 workflow passed on GitHub (run 51734300286: lint, unit, integration,
+security and docker all green); the previous `main` branch run was 46589602773. The integration suite passed
+locally on Windows 11 with Python 3.14.10 (60 passed in 131.48 s) and in CI on Python 3.12 (60 passed in 93.03 s). Stage 1–5 results below are retained as historical
 records except where this note supersedes them._
 
 _Naming history: this project was originally named SentinelAI and was renamed to **RootLens** (package `rootlens`, env prefix `ROOTLENS_`). No functionality changed in the rename._
@@ -95,8 +95,8 @@ Written, syntax-checked (`py_compile`), YAML-parsed where applicable — **never
 | Worker / bootstrap | `worker.py bootstrap.py` | Worker and API run in Compose; real PostgreSQL/Redis processing, outages, restart recovery and **API startup retry** are tested (`/healthz` 200, `/readyz` 503, automatic recovery). See [docs/API_STARTUP_RESILIENCE.md](docs/API_STARTUP_RESILIENCE.md). |
 | Docker, Compose | `infra/docker/*` | Development and disposable integration images built and stacks run locally; Kubernetes/CI image publishing is not verified. |
 | Kubernetes | `infra/kubernetes/rootlens.yaml` | applied to no cluster; Postgres/Redis are dev-grade |
-| CI, pre-commit | `.github/workflows/ci.yml .pre-commit-config.yaml` | The previous `main` branch workflow passed on GitHub (run 46589602773); the updated P0 workflow is not yet verified on GitHub. P0 adds the full integration suite on the isolated Compose stack and uses `requirements.lock`; ruff and security scans remain advisory/masked (`|| true`). |
-| Packaging and lock | `pyproject.toml` `requirements.lock` | Direct dependencies have upper bounds and a version lock exists; local install used the existing venv, and a fresh Python 3.12 lock install is unverified until CI runs. |
+| CI, pre-commit | `.github/workflows/ci.yml .pre-commit-config.yaml` | The updated P0 workflow passed on GitHub (run 51734300286: lint, unit, integration, security and docker). The previous `main` branch run was 46589602773. P0 adds the full integration suite on the isolated Compose stack and uses `requirements.lock`; ruff and security scans remain advisory/masked (`|| true`). |
+| Packaging and lock | `pyproject.toml` `requirements.lock` | Direct dependencies have upper bounds and a version lock exists; the CI unit and integration jobs installed on Python 3.12 with `requirements.lock` constraints in run 51734300286. |
 
 **Not built at all:** frontend dashboard (SSE endpoint exists in the API layer), real TelemetrySource/ActionExecutor adapters (Prometheus/Loki/Kubernetes), DB-backed user store, Grafana dashboards, interview-prep write-up.
 
@@ -148,6 +148,8 @@ kubectl apply -f infra/kubernetes/rootlens.yaml && kubectl -n rootlens rollout s
 ```
 
 ## 6. Remaining implementation work (priority order)
+
+**P1 hardening task (recorded, not started): approval decision and audit-write consistency.** In `ApprovalService.decide()`, `expire_pending()` and `expire_stale()`, the conditional `Repository.transition_approval` commits the status change first, and the matching `approval_decision` or `approval_expired` audit record is written afterwards by `AuditLogger`/`SqlAuditSink` in a separate transaction. A crash or an audit-write failure between the two commits leaves the approval decision without its audit record. The P0 atomic race fix prevents duplicate winners only; it does not close this gap. P1 must commit the transition and the audit record in one transaction (or add a durable reconciliation path) and test the failure window.
 
 1. **Verify the integration layer** (steps 1–4 above) and fix what breaks; promote CI's tolerant steps to blocking. *P0 branch: the full integration suite is now in CI; reducing ruff/security masking remains P1.*
 2. **Evaluate with a real LLM**: wire `OpenAICompatibleProvider`, tune prompts, add held-out scenarios + telemetry noise, report variance. Decide whether the rule-based reasoner stays as the cross-check.

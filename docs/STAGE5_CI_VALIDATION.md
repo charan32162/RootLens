@@ -8,13 +8,13 @@
 > upper bounds in `pyproject.toml`; action SHA pinning and hash-locked dependencies remain
 > open. C2 (masked ruff/security scans) and C4 (docker build only) remain open for P1.
 > The previous `main` branch workflow ran successfully on GitHub (run 46589602773); the
-> updated P0 workflow is not yet verified on GitHub. Everything below is the historical
+> updated P0 workflow passed on GitHub as run 51734300286 (lint, unit, integration, security and docker all green). Everything below is the historical
 > Stage 5 record and its local measurements.
 
 **Status:** audited, two defects reproduced and fixed, remaining jobs documented as unverified.
 **Evidence class:** commands executed locally on this machine with the project's `.venv`; at the
 Stage 5 audit no GitHub Actions run existed for that revision. A later `main`-branch run succeeded
-(46589602773); the updated P0 workflow is not yet verified on GitHub.
+(46589602773), and the updated P0 workflow passed as run 51734300286.
 
 ## 1. What the workflow declares
 
@@ -129,8 +129,8 @@ tool runs with the default token.
 | `pytest` unit command passes after the fix | **verified** (295 passed, 4 skipped) |
 | Coverage gate exits 0 after the fix | **verified** (91.9%, 299 tests) |
 | Coverage gate fails below `--min` | verified by construction only (not exercised this stage) |
-| `.github/workflows/ci.yml` syntax accepted by GitHub | **not verified** (never pushed/run) |
-| `integration` job behaviour | not run; its env cannot satisfy `conftest.py` (static) |
-| `security` job behaviour | **not run** (tools absent) |
-| `docker` job build on a GitHub runner | not run; same Dockerfile built locally |
-| A full green CI run | **does not exist** |
+| `.github/workflows/ci.yml` syntax accepted by GitHub | **verified** (run 51734300286) |
+| `integration` job behaviour | **verified** in run 51734300286 (60 passed in 93.03 s) |
+| `security` job behaviour | **verified** in run 51734300286: gitleaks scanned the PR range (4 commits) with no leaks after `fetch-depth: 0`; bandit/pip-audit remain masked with `|| true` |
+| `docker` job build on a GitHub runner | **verified** in run 51734300286 |
+| A full green CI run | **exists** — run 51734300286 on PR #1 (lint, unit, integration, security, docker) |

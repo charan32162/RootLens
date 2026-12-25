@@ -33,3 +33,4 @@
 * `incident.tainted` is sticky and conservative: one flagged log line forces human approval for the rest of that incident.
 * Audit chain integrity detects tampering but does not prevent a DB admin from truncating the tail; ship the head hash to external WORM storage for that.
 * Bandit / pip-audit / gitleaks are wired into CI, but the security job is still masked with `|| true` and bandit/pip-audit have not been run in this environment.
+* Approval decisions and their audit records are written in separate transactions: a crash or audit failure between them can leave a decision without a matching audit record. This is a recorded P1 hardening task (see `PROJECT_STATUS.md` §6).
