@@ -281,6 +281,9 @@ def test_publish_outage_keeps_the_intent_and_recovers_without_losing_the_inciden
     assert real.size(QUEUE) == 0
 
     core.outbox._work = real                                    # Redis is back
+    # The failed publish was rescheduled with the outbox retry backoff; advance the
+    # shared simulated clock past that window (max 2.4 s simulated) before retrying.
+    core.rt.clock.sleep(3.0)
     assert core.outbox.dispatch(limit=10) == 1
     stats = core.repo.outbox_stats()
     assert stats["PENDING"] == 0 and stats["DISPATCHED"] == 1

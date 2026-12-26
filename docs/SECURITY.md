@@ -15,7 +15,7 @@
 | Injection succeeds anyway (model obeys) | **Structural**, not pattern-based: tainted incident ⇒ every state change needs approval; model output schema-validated; unknown/mutating tools dropped + audited; actions come from playbooks; policy re-checked at execution | `test_hijacked_model_cannot_use_forbidden_or_unknown_tools` (a `FaultyLLMProvider("hijacked")` that obeys the attacker), `test_hostile_logs_cannot_trigger_actions_and_force_approval` |
 | Model invents evidence | citations must reference real evidence ids, else output is rejected and rule-based fallback is used | `llm_hallucinated_evidence` robustness case |
 | Dangerous tool use | risk levels; `FORBIDDEN` never executes (even for ADMIN or with an approval); viewers can't mutate; attempt budget | `PolicyMatrix` |
-| Approval abuse | approvals bound to sha256(incident, tool, canonical args); single-use; expire (30 min); only OPERATOR/ADMIN humans; agent role can't be minted by login/JWT; replay, wrong-action, wrong-incident, forged-local-copy and expired cases rejected | `ApprovalBinding` (6 tests) |
+| Approval abuse | approvals bound to sha256(incident, tool, canonical args); atomic conditional decision (one concurrent winner) and consumption; single-use; expire (30 min); only OPERATOR/ADMIN humans; agent role can't be minted by login/JWT; replay, wrong-action, wrong-incident, forged-local-copy and expired cases rejected | `ApprovalBinding` (7 tests; includes concurrent decision race) |
 | Tampering with history | hash-chained audit log; secrets redacted before storage; deletion/reorder/edit detected by `verify_chain` | `AuditTests`, evaluation asserts chain intact |
 | Secrets leakage | `Settings.__repr__` hides JWT secret; production start-up refuses weak/missing secret; redaction applied to audit, logs, tool output; API key never enters prompts | `ConfigTests`, `RedactionTests`, JSON-log test |
 | AuthN/Z | PBKDF2-HMAC-SHA256 (310k iters, salted, constant-time compare), HS256 JWT (rejects `alg=none`, tamper, expiry), RBAC `VIEWER < OPERATOR < ADMIN` | `AuthTests`, `TimingTests` |
@@ -32,4 +32,5 @@
 * The API layer, TLS termination, CORS and network policies are unverified/absent; no multi-tenant isolation; no per-tool rate limits.
 * `incident.tainted` is sticky and conservative: one flagged log line forces human approval for the rest of that incident.
 * Audit chain integrity detects tampering but does not prevent a DB admin from truncating the tail; ship the head hash to external WORM storage for that.
-* Bandit / pip-audit / gitleaks are wired into CI but have not been run.
+* Bandit / pip-audit / gitleaks are wired into CI, but the security job is still masked with `|| true` and bandit/pip-audit have not been run in this environment.
+* Approval decisions and their audit records are written in separate transactions: a crash or audit failure between them can leave a decision without a matching audit record. This is a recorded P1 hardening task (see `PROJECT_STATUS.md` §6).

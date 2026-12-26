@@ -63,7 +63,7 @@ class ToolSpec:
     timeout_s: float = 5.0
     returns_untrusted: bool = False             # output derived from logs/telemetry text
     service_arg: str | None = "service"         # which argument names the target service (policy)
-    idempotent: bool = True                     # safe to repeat after an unknown execution outcome
+    idempotent: bool = False                    # safe to repeat after an unknown outcome; opt in only when true
 
     @property
     def mutating(self) -> bool:

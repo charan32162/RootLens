@@ -300,6 +300,35 @@ class ConfigTests(unittest.TestCase):
             Settings.from_env({"ROOTLENS_MAX_AGENT_STEPS": "many"})
         self.assertNotIn("secret", repr(Settings(jwt_secret="topsecretvalue")))
 
+    def test_operational_limits_are_parsed_with_backward_compatible_defaults(self):
+        defaults = Settings.from_env({})
+        self.assertEqual(
+            (defaults.rate_limit_per_minute, defaults.jwt_ttl_s, defaults.prompt_token_budget,
+             defaults.llm_cache_ttl_s, defaults.dedupe_ttl_s),
+            (120, 3600, 6000, 300, 3600),
+        )
+        st = Settings.from_env({
+            "ROOTLENS_RATE_LIMIT_PER_MINUTE": " 45 ",
+            "ROOTLENS_JWT_TTL_S": "900",
+            "ROOTLENS_PROMPT_TOKEN_BUDGET": "4096",
+            "ROOTLENS_LLM_CACHE_TTL_S": "30",
+            "ROOTLENS_DEDUPE_TTL_S": "120",
+        })
+        self.assertEqual(
+            (st.rate_limit_per_minute, st.jwt_ttl_s, st.prompt_token_budget,
+             st.llm_cache_ttl_s, st.dedupe_ttl_s),
+            (45, 900, 4096, 30, 120),
+        )
+
+    def test_operational_limits_reject_invalid_values(self):
+        names = ("ROOTLENS_RATE_LIMIT_PER_MINUTE", "ROOTLENS_JWT_TTL_S",
+                 "ROOTLENS_PROMPT_TOKEN_BUDGET", "ROOTLENS_LLM_CACHE_TTL_S", "ROOTLENS_DEDUPE_TTL_S")
+        for name in names:
+            for bad in ("", "abc", "0", "-1", "1.5", "9999999999"):
+                with self.subTest(name=name, bad=bad), self.assertRaises(ValueError) as ctx:
+                    Settings.from_env({name: bad})
+                self.assertIn(name, str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

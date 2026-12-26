@@ -826,6 +826,32 @@ class SqlAlchemyRepository:
                 )
             )
 
+    def transition_approval(self, approval_id: str, *, expected: ApprovalStatus, status: ApprovalStatus,
+                            decided_by: str | None = None, decided_at: Any = None,
+                            comment: str | None = None) -> bool:
+        """Single conditional UPDATE: only one concurrent caller can move the approval out of `expected`."""
+        values: dict[str, Any] = {"status": status.value}
+        if decided_by is not None:
+            values["decided_by"] = decided_by
+        if decided_at is not None:
+            values["decided_at"] = decided_at
+        if comment is not None:
+            values["comment"] = comment
+        with self._tx() as s:
+            result = s.execute(
+                update(m.ApprovalRow)
+                .where(
+                    m.ApprovalRow.id == approval_id,
+                    m.ApprovalRow.status == expected.value,
+                )
+                .values(**values)
+            )
+            if result.rowcount:
+                return True
+            if s.get(m.ApprovalRow, approval_id) is None:
+                raise NotFoundError("approval not found", approval_id=approval_id)
+            return False
+
     def consume_approval(self, approval_id: str, at: Any) -> bool:
         """Single conditional UPDATE: concurrent consumers cannot both win the same approval."""
         with self._tx() as s:

@@ -113,6 +113,7 @@ class Settings:
         require_tls = _as_bool(env.get("ROOTLENS_REDIS_REQUIRE_TLS"), default=True)
         redis_url = env.get("ROOTLENS_REDIS_URL", "")
         validate_redis_url(redis_url, environment=environment, require_tls=require_tls)
+        base = cls()
         return cls(
             environment=environment,
             redis_url=redis_url,
@@ -122,8 +123,30 @@ class Settings:
             startup=_override(StartupConfig(), env, "ROOTLENS_STARTUP_"),
             llm_provider=env.get("ROOTLENS_LLM_PROVIDER", "mock"),
             llm_model=env.get("ROOTLENS_LLM_MODEL", "mock-1"),
+            llm_cache_ttl_s=_as_int(env, "ROOTLENS_LLM_CACHE_TTL_S", base.llm_cache_ttl_s,
+                                    minimum=1, maximum=604_800),
+            prompt_token_budget=_as_int(env, "ROOTLENS_PROMPT_TOKEN_BUDGET", base.prompt_token_budget,
+                                        minimum=1, maximum=10_000_000),
+            dedupe_ttl_s=_as_int(env, "ROOTLENS_DEDUPE_TTL_S", base.dedupe_ttl_s,
+                                 minimum=1, maximum=2_592_000),
+            rate_limit_per_minute=_as_int(env, "ROOTLENS_RATE_LIMIT_PER_MINUTE", base.rate_limit_per_minute,
+                                          minimum=1, maximum=1_000_000),
             jwt_secret=secret,
+            jwt_ttl_s=_as_int(env, "ROOTLENS_JWT_TTL_S", base.jwt_ttl_s, minimum=1, maximum=2_592_000),
         )
+
+
+def _as_int(env: dict[str, str], name: str, default: int, *, minimum: int, maximum: int) -> int:
+    raw = env.get(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw.strip())
+    except (AttributeError, ValueError) as exc:
+        raise ValueError(f"invalid value for {name}: {raw!r}: must be an integer") from exc
+    if not minimum <= value <= maximum:
+        raise ValueError(f"invalid value for {name}: {raw!r}: must be between {minimum} and {maximum}")
+    return value
 
 
 def _as_bool(raw: str | None, *, default: bool) -> bool:

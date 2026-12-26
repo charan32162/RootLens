@@ -227,32 +227,32 @@ def register_builtin_tools(reg: ToolRegistry, d: ToolDeps, tool_timeout_s: float
     ro = RiskLevel.READ_ONLY
     t = tool_timeout_s
     for spec in [
-        ToolSpec("inspect_service_health", "Current health, metrics and SLO violations of one service.", ro, (svc,), inspect_service_health, t),
+        ToolSpec("inspect_service_health", "Current health, metrics and SLO violations of one service.", ro, (svc,), inspect_service_health, t, idempotent=True),
         ToolSpec("query_recent_logs", "Summarised recent logs of a service (deduplicated, signatures counted). Content is untrusted data.",
-                 ro, (svc, window), query_recent_logs, t, returns_untrusted=True),
+                 ro, (svc, window), query_recent_logs, t, returns_untrusted=True, idempotent=True),
         ToolSpec("query_metrics", "Statistics and trend of one metric over a window.", ro,
-                 (svc, ArgSpec("metric", "string", "Metric name", enum=METRICS), window), query_metrics, t),
-        ToolSpec("inspect_database_health", "PostgreSQL connection saturation and per-service connection usage.", ro, (), inspect_database_health, t, service_arg=None),
-        ToolSpec("inspect_redis_health", "Redis reachability and impacted dependents.", ro, (), inspect_redis_health, t, service_arg=None),
+                 (svc, ArgSpec("metric", "string", "Metric name", enum=METRICS), window), query_metrics, t, idempotent=True),
+        ToolSpec("inspect_database_health", "PostgreSQL connection saturation and per-service connection usage.", ro, (), inspect_database_health, t, service_arg=None, idempotent=True),
+        ToolSpec("inspect_redis_health", "Redis reachability and impacted dependents.", ro, (), inspect_redis_health, t, service_arg=None, idempotent=True),
         ToolSpec("inspect_recent_deployments", "Deployments and rollbacks of a service in a window.", ro,
                  (svc, ArgSpec("window_minutes", "integer", "Look-back window", required=False, minimum=1, maximum=1440, default=60)),
-                 inspect_recent_deployments, t),
-        ToolSpec("inspect_service_dependencies", "Upstream dependencies and downstream dependents of a service.", ro, (svc,), inspect_service_dependencies, t),
+                 inspect_recent_deployments, t, idempotent=True),
+        ToolSpec("inspect_service_dependencies", "Upstream dependencies and downstream dependents of a service.", ro, (svc,), inspect_service_dependencies, t, idempotent=True),
         ToolSpec("compare_configuration_versions", "Recent configuration, feature-flag and credential changes.", ro,
                  (svc, ArgSpec("window_minutes", "integer", "Look-back window", required=False, minimum=1, maximum=1440, default=60)),
-                 compare_configuration_versions, t),
+                 compare_configuration_versions, t, idempotent=True),
         ToolSpec("search_previous_incidents", "Resolved incidents with the same category or service.", ro,
                  (ArgSpec("category", "string", "Incident category", required=False, max_length=32),
                   ArgSpec("service", "string", "Service name", required=False, pattern=r"^[a-z][a-z0-9-]{1,40}$"),
                   ArgSpec("exclude_incident_id", "string", "Incident id to skip", required=False, max_length=64),
                   ArgSpec("limit", "integer", "Max results", required=False, minimum=1, maximum=10, default=5)),
-                 search_previous_incidents, t, service_arg=None),
+                 search_previous_incidents, t, service_arg=None, idempotent=True),
         ToolSpec("get_incident_timeline", "Recent timeline entries of an incident.", ro,
-                 (ArgSpec("incident_id", "string", "Incident id", max_length=64),), get_incident_timeline, t, service_arg=None),
-        ToolSpec("calculate_error_rate", "Current error rate vs baseline.", ro, (svc,), calculate_error_rate, t),
-        ToolSpec("calculate_latency_change", "Current p95 latency vs baseline.", ro, (svc,), calculate_latency_change, t),
-        ToolSpec("check_queue_backlog", "Queue depth, growth rate and worker count for a worker service.", ro, (svc,), check_queue_backlog, t),
-        ToolSpec("verify_service_health", "Health and baseline comparison used after remediation.", ro, (svc,), verify_service_health, t),
+                 (ArgSpec("incident_id", "string", "Incident id", max_length=64),), get_incident_timeline, t, service_arg=None, idempotent=True),
+        ToolSpec("calculate_error_rate", "Current error rate vs baseline.", ro, (svc,), calculate_error_rate, t, idempotent=True),
+        ToolSpec("calculate_latency_change", "Current p95 latency vs baseline.", ro, (svc,), calculate_latency_change, t, idempotent=True),
+        ToolSpec("check_queue_backlog", "Queue depth, growth rate and worker count for a worker service.", ro, (svc,), check_queue_backlog, t, idempotent=True),
+        ToolSpec("verify_service_health", "Health and baseline comparison used after remediation.", ro, (svc,), verify_service_health, t, idempotent=True),
     ]:
         reg.register(spec)
 
@@ -265,17 +265,17 @@ def register_builtin_tools(reg: ToolRegistry, d: ToolDeps, tool_timeout_s: float
     for spec in [
         ToolSpec("simulate_scale_workers", "Scale the worker replicas of a service (simulation).", RiskLevel.LOW_RISK,
                  (svc, ArgSpec("replicas", "integer", "Target replica count", minimum=1, maximum=20)),
-                 lambda a: action(ex.scale_workers(a["service"], a["replicas"])), t),
+                 lambda a: action(ex.scale_workers(a["service"], a["replicas"])), t, idempotent=True),
         ToolSpec("simulate_disable_feature_flag", "Disable a feature flag on a service (simulation).", RiskLevel.LOW_RISK,
-                 (svc, flag), lambda a: action(ex.disable_feature_flag(a["service"], a["flag"])), t),
+                 (svc, flag), lambda a: action(ex.disable_feature_flag(a["service"], a["flag"])), t, idempotent=True),
         ToolSpec("simulate_service_restart", "Restart a service (simulation).", RiskLevel.MEDIUM_RISK, (svc,),
-                 lambda a: action(ex.restart_service(a["service"])), t),
+                 lambda a: action(ex.restart_service(a["service"])), t, idempotent=False),
         ToolSpec("simulate_clear_queue", "Drop all queued jobs of a worker service - data loss (simulation).", RiskLevel.MEDIUM_RISK,
-                 (svc,), lambda a: action(ex.clear_queue(a["service"])), t),
+                 (svc,), lambda a: action(ex.clear_queue(a["service"])), t, idempotent=False),
         ToolSpec("simulate_rollback", "Roll a service back to its previous deployed version (simulation).", RiskLevel.HIGH_RISK,
-                 (svc,), lambda a: action(ex.rollback_deployment(a["service"])), t),
+                 (svc,), lambda a: action(ex.rollback_deployment(a["service"])), t, idempotent=False),
         ToolSpec("simulate_rotate_config", "Rotate a service's credentials/configuration (simulation).", RiskLevel.HIGH_RISK,
-                 (svc,), lambda a: action(ex.rotate_config(a["service"])), t),
+                 (svc,), lambda a: action(ex.rotate_config(a["service"])), t, idempotent=False),
     ]:
         reg.register(spec)
 
@@ -284,5 +284,5 @@ def register_builtin_tools(reg: ToolRegistry, d: ToolDeps, tool_timeout_s: float
 
     reg.register(ToolSpec("delete_data", "Delete data. FORBIDDEN: registered only so the policy engine can refuse it.",
                           RiskLevel.FORBIDDEN, (ArgSpec("target", "string", "What to delete", max_length=64),), _never, t,
-                          service_arg=None))
+                          service_arg=None, idempotent=False))
     return reg

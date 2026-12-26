@@ -130,9 +130,7 @@ class IncidentWorkflow:
 
     def _escalate(self, inc: Incident, run: AgentRun, reason: str) -> Incident:
         inc.escalation_reason = reason
-        for appr in self.approvals.pending(inc.id):          # nothing may stay approvable after escalation
-            appr.status = ApprovalStatus.EXPIRED
-            self.repo.save_approval(appr)
+        self.approvals.expire_pending(inc.id)                # nothing may stay approvable after escalation
         self.audit.record(actor=AGENT, action="incident_escalated", outcome="escalated", resource_type="incident",
                           resource_id=inc.id, incident_id=inc.id, details={"reason": reason})
         run.notes.append(f"escalated: {reason}")

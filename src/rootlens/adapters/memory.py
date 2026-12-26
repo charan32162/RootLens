@@ -255,6 +255,25 @@ class InMemoryRepository:
         with self._lock:
             self._approvals[approval.id] = copy.deepcopy(approval)
 
+    def transition_approval(self, approval_id: str, *, expected: ApprovalStatus, status: ApprovalStatus,
+                            decided_by: str | None = None, decided_at: datetime | None = None,
+                            comment: str | None = None) -> bool:
+        """Atomic conditional transition; mirrors the single SQL UPDATE."""
+        with self._lock:
+            approval = self._approvals.get(approval_id)
+            if approval is None:
+                raise NotFoundError("approval not found", approval_id=approval_id)
+            if approval.status != expected:
+                return False
+            approval.status = status
+            if decided_by is not None:
+                approval.decided_by = decided_by
+            if decided_at is not None:
+                approval.decided_at = decided_at
+            if comment is not None:
+                approval.comment = comment
+            return True
+
     def get_approval(self, approval_id: str) -> Approval:
         with self._lock:
             if approval_id not in self._approvals:

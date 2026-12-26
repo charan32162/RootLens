@@ -12,7 +12,7 @@ side effects are **not** claimed.
 | Incident | one row per correlated event group | correlation lock + `event_key` dedupe |
 | Queue message | stream entry id, payload `{"item": incident_id, "attempts": n}` | consumer group PEL |
 | Remediation action | `action_fingerprint(incident_id, tool, args)` | `tried_actions`, `tool_calls`, approval binding |
-| Approval | approval id, bound to the action fingerprint | atomic `APPROVED -> CONSUMED` |
+| Approval | approval id, bound to the action fingerprint | atomic conditional decision (`PENDING -> APPROVED/REJECTED`) and `APPROVED -> CONSUMED` |
 
 ## 2. Ingestion duplicate path
 
@@ -38,7 +38,8 @@ costs one round trip to PostgreSQL. Covered by `tests/unit/test_idempotency.py` 
 | Same message delivered twice | second run sees a terminal incident and returns without new state, plan or action |
 | Two workers, one incident | per-incident lock (`incident:{id}`, 600 s TTL); the loser does not ack, so its message stays pending instead of being consumed |
 | Redelivery after a crash | `XAUTOCLAIM` re-claims; the stale lock is taken over explicitly (`break_lock`) because the previous owner missed the visibility timeout |
-| Approval decided twice | `consume_approval` is a single conditional UPDATE (`status = 'APPROVED'`); the second caller gets `False` and cannot execute the action |
+| Approval decided twice | `transition_approval` is a single conditional UPDATE (`WHERE status = 'PENDING'`): one decider wins, the loser gets `ApprovalError`, and only the winner writes the `approval_decision` audit record. The transition and the audit write are separate transactions; making them atomic is a recorded P1 hardening task (see `PROJECT_STATUS.md` §6) |
+| Approval expired or escalation races a decision | expiry and escalation also use the conditional `PENDING -> EXPIRED` transition, so they cannot overwrite an accepted decision |
 | Concurrent state writes | optimistic `version` check → `ConcurrencyError` (409), never a silent overwrite |
 | Event replay after a restart | `event_key` dedupe, as above |
 
@@ -56,6 +57,26 @@ workflow looks for durable evidence that this exact action already ran
   repeat a non-idempotent action". A human decides.
 - **No evidence** → the action runs normally.
 
+### Declared idempotency (P0)
+
+`ToolSpec.idempotent` now defaults to `False`, so a new tool is not retried after an
+unknown outcome unless it explicitly declares that repeating it is safe. Built-in
+declarations:
+
+| Tools | Idempotent | Reason |
+|---|---|---|
+| All 14 read-only tools (`inspect_*`, `query_*`, `calculate_*`, `search_*`, `compare_*`, `get_*`, `check_*`, `verify_service_health`) | `True` | probes with no side effect |
+| `simulate_scale_workers` | `True` | setting the same target replica count is stable |
+| `simulate_disable_feature_flag` | `True` | setting the same flag off is stable |
+| `simulate_service_restart` | `False` | a repeat restarts the service again |
+| `simulate_clear_queue` | `False` | a repeat can drop newly queued jobs |
+| `simulate_rollback` | `False` | each rollback moves deployment history again |
+| `simulate_rotate_config` | `False` | each repeat rotates credentials again |
+| `delete_data` | `False` | forbidden; registered only for policy refusal |
+
+An unknown outcome (`TIMEOUT` or `ERROR` call record) for a non-idempotent built-in tool
+escalates through the normal workflow without any test-time override.
+
 The remaining gap is unavoidable without distributed transactions: an external side
 effect can succeed and the process die before the `tool_calls` row is committed. That is
 exactly why the non-idempotent branch escalates rather than retries. Read-only probes and
@@ -63,7 +84,7 @@ idempotent operations are allowed to repeat.
 
 Verification probes (`verify_service_health`) are read-only and repeat by design.
 
-## 5. Evidence from a real crash
+## 5. Evidence from a real crash (historical Stage 3 run, 2026-11-29)
 
 `artifacts/stage3/failure_injection_evidence.txt`: an incident was killed with `SIGKILL`
 while `VERIFYING` (version 6, 6 steps), recovered after ~63 s by `XAUTOCLAIM`, and
@@ -82,6 +103,7 @@ Guaranteed:
 
 - one incident per event key, even if Redis loses its dedupe keys;
 - no repeated remediation when durable evidence exists;
+- only one concurrent approval decision succeeds, and its audit record matches the accepted decision;
 - an approval can authorise exactly one execution;
 - no duplicate incident, plan, approval or audit record from a redelivered message;
 - a non-idempotent action with an unknown outcome is escalated, never repeated.
@@ -103,6 +125,13 @@ Not guaranteed:
 .venv\Scripts\python.exe artifacts\stage3\failure_injection.py
 ```
 
-The first two are part of the 280-test unit run and the 49-test integration run; the
-third is the manual crash/duplicate script whose output is committed under
-`artifacts/stage3/`.
+As of the P0 run (2026-12-24) the Docker-free suite is 306 passed + 4 Redis contract
+skips (64 subtests) and the integration profile is 60 passed. The historical Stage 3
+figures were 280 unit tests and 49 integration tests; the third command is the manual
+crash/duplicate script whose output is committed under `artifacts/stage3/`.
+
+Regression tests for the P0 changes:
+`ApprovalBinding.test_concurrent_decisions_have_one_winner_and_matching_audit` (unit),
+`tests/integration/test_60_duplicates.py::test_concurrent_approval_decisions_allow_one_winner_on_postgresql`
+(real PostgreSQL), and `BuiltinToolIdempotencyDeclarations` (declarations plus the
+built-in non-idempotent escalation path).

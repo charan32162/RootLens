@@ -6,10 +6,11 @@ import unittest
 from dataclasses import replace
 
 from rootlens.core import RootLensCore
-from rootlens.enums import ActionStatus, ApprovalStatus, IncidentState as S, Role, ToolCallStatus
+from rootlens.enums import ActionStatus, ApprovalStatus, RiskLevel, Role, ToolCallStatus
+from rootlens.enums import IncidentState as S
 from rootlens.errors import DuplicateEventError
 from rootlens.models import AgentRun, Principal, ToolCallRecord
-from tests.helpers import make_stack
+from tests.helpers import make_stack, make_tool_stack
 
 OPERATOR = Principal("alice", Role.OPERATOR)
 
@@ -128,12 +129,49 @@ class AlreadyExecutedActions(unittest.TestCase):
         core, incident_id = waiting_for_approval()
         action = core.repo.plans(incident_id)[-1].actions[0]
         self._record_tool_call(core, incident_id, action, ToolCallStatus.TIMEOUT, {"code": "tool_timeout"})
+        core.registry._tools[action.tool] = replace(core.registry.get(action.tool), idempotent=True)
 
         incident = approve_and_enter_remediation(core, incident_id)
         core.workflow._remediating(incident, AgentRun("run-recovered", incident_id, core.rt.now()))
 
         self.assertEqual(len(core.env.action_log), 1)          # idempotent retry is allowed
         self.assertNotEqual(core.repo.get_incident(incident_id).state, S.ESCALATED)
+
+    def test_unknown_outcome_of_builtin_non_idempotent_action_escalates_without_override(self) -> None:
+        core, incident_id = waiting_for_approval("bad_deployment")
+        action = core.repo.plans(incident_id)[-1].actions[0]
+        self.assertEqual(action.tool, "simulate_rollback")
+        self.assertFalse(core.registry.get(action.tool).idempotent)
+        self._record_tool_call(core, incident_id, action, ToolCallStatus.TIMEOUT, {"code": "tool_timeout"})
+
+        incident = approve_and_enter_remediation(core, incident_id)
+        outcome = core.workflow._remediating(incident, AgentRun("run-recovered", incident_id, core.rt.now()))
+
+        self.assertEqual(outcome.state, S.ESCALATED)
+        self.assertEqual(core.env.action_log, [])
+        self.assertIn("non-idempotent", core.repo.get_incident(incident_id).escalation_reason or "")
+
+
+class BuiltinToolIdempotencyDeclarations(unittest.TestCase):
+    def test_declarations_match_actual_behavior(self) -> None:
+        stack = make_tool_stack()
+        read_only = {name for name in stack.registry.names()
+                     if stack.registry.get(name).risk == RiskLevel.READ_ONLY}
+        non_idempotent = {"simulate_service_restart", "simulate_clear_queue", "simulate_rollback",
+                          "simulate_rotate_config", "delete_data"}
+        idempotent_mutating = {"simulate_scale_workers", "simulate_disable_feature_flag"}
+        self.assertEqual(len(read_only), 14)
+        for name in read_only:
+            self.assertTrue(stack.registry.get(name).idempotent, name)
+        for name in non_idempotent:
+            self.assertFalse(stack.registry.get(name).idempotent, name)
+        for name in idempotent_mutating:
+            self.assertTrue(stack.registry.get(name).idempotent, name)
+        self.assertEqual(set(stack.registry.names()), read_only | non_idempotent | idempotent_mutating)
+
+    def test_tool_spec_default_is_safe_for_unknown_tools(self) -> None:
+        from rootlens.tools.schemas import ToolSpec
+        self.assertFalse(ToolSpec("new_mutating_tool", "x", RiskLevel.LOW_RISK, (), lambda a: None).idempotent)
 
 
 if __name__ == "__main__":
