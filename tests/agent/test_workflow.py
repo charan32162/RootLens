@@ -8,14 +8,16 @@ from rootlens.enums import ApprovalStatus, IncidentState as S, Role
 from rootlens.errors import ApprovalError, PermissionDeniedError
 from rootlens.evaluation import harness
 from rootlens.models import Principal
+from rootlens.runtime import SimClock
 from rootlens.simulation.environment import Fault
 from rootlens.telemetry import ActionOutcome
 
 OP, ADMIN, VIEWER = Principal("alice", Role.OPERATOR), Principal("root", Role.ADMIN), Principal("vic", Role.VIEWER)
 
 
-def waiting_core(scenario="bad_deployment", **kw):
-    core = RootLensCore.build_simulated(**kw)
+def waiting_core(scenario="bad_deployment", wall_clock=None, **kw):
+    wall_clock = wall_clock or SimClock()
+    core = RootLensCore.build_simulated(wall_clock=wall_clock, **kw)
     core.trigger_scenario(scenario)
     core.process_pending()
     return core, core.repo.list_incidents()[0]
@@ -74,7 +76,7 @@ class ApprovalWorkflow(unittest.TestCase):
     def test_expired_approval_escalates_and_cannot_be_used_later(self):
         core, inc = waiting_core()
         appr = core.approvals.pending(inc.id)[0]
-        core.rt.clock.sleep(core.settings.limits.approval_ttl_s + 1)
+        core.rt.wall_clock.sleep(core.settings.limits.approval_ttl_s + 1)
         out = core.processor.process_incident(inc.id)
         self.assertEqual(out.state, S.ESCALATED)
         with self.assertRaises(ApprovalError):
@@ -222,7 +224,7 @@ class Sweeper(unittest.TestCase):
         out = core.processor.resume_waiting()
         self.assertEqual([o.state for o in out], [S.RECOVERED])
         core2, inc2 = waiting_core()
-        core2.rt.clock.sleep(core2.settings.limits.approval_ttl_s + 1)
+        core2.rt.wall_clock.sleep(core2.settings.limits.approval_ttl_s + 1)
         self.assertEqual([o.state for o in core2.processor.resume_waiting()], [S.ESCALATED])
 
     def test_late_correlated_event_while_waiting_does_not_break_resume(self):

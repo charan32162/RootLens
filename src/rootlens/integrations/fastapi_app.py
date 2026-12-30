@@ -48,10 +48,11 @@ from rootlens.errors import (
     RootLensError,
     ValidationError,
 )
-from rootlens.integrations.bootstrap import SIM_COMMANDS, build_clock, build_core_from_env
+from rootlens.integrations.bootstrap import SIM_COMMANDS, build_core_from_env
 from rootlens.models import Principal, serialize
 from rootlens.observability import bind_context, configure_logging, get_logger, log_event, reset_context
 from rootlens.resilience import is_transient_infra_error
+from rootlens.runtime import SystemClock
 from rootlens.security.auth import JwtCodec, UserDirectory, require_role
 from rootlens.security.ratelimit import RateLimiter, RateLimitExceeded
 from rootlens.simulation.scenarios import SCENARIOS
@@ -279,7 +280,7 @@ def create_app(
     def limiter_for(name: str, per_minute: int) -> RateLimiter:
         with limiter_lock:
             if name not in limiters:
-                limiters[name] = RateLimiter(services.kv, services.rt.clock, per_minute)
+                limiters[name] = RateLimiter(services.kv, services.rt.wall_clock, per_minute)
             return limiters[name]
 
     # ---- request context middleware ----
@@ -768,7 +769,7 @@ def app_factory() -> FastAPI:
         None,
         JwtCodec(
             settings.jwt_secret,
-            build_clock(env),
+            SystemClock(),
             settings.jwt_ttl_s,
         ),
         users,

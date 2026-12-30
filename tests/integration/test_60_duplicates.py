@@ -73,7 +73,7 @@ def test_concurrent_approval_decisions_allow_one_winner_on_postgresql(targets) -
     core.processor.process_all()
     incident = core.repo.list_incidents()[0]
     approval = core.approvals.pending(incident.id)[0]
-    now = core.rt.now()
+    now = core.rt.wall_now()
     service_a, service_b = core.approvals, core.approvals.__class__(
         core.repo, core.rt, core.audit, core.settings.limits.approval_ttl_s
     )

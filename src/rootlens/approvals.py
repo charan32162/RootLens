@@ -25,7 +25,7 @@ class ApprovalService:
                 if existing.fingerprint == action.fingerprint and existing.status in (
                         ApprovalStatus.PENDING, ApprovalStatus.APPROVED):
                     return existing
-            now = self._rt.now()
+            now = self._rt.wall_now()
             appr = Approval(id=self._rt.new_id("appr"), incident_id=plan.incident_id, plan_id=plan.id,
                             action_id=action.id, fingerprint=action.fingerprint, tool=action.tool,
                             args=dict(action.args), risk=action.risk, requested_at=now,
@@ -44,7 +44,7 @@ class ApprovalService:
                                    resource_type="approval", resource_id=approval_id,
                                    incident_id=appr.incident_id, details={"reason": "insufficient role"})
                 raise PermissionDeniedError("only an operator or admin can decide approvals", principal=principal.id)
-            now = self._rt.now()
+            now = self._rt.wall_now()
             if now >= appr.expires_at:
                 # Expiry is also a conditional PENDING transition so it cannot overwrite a decision.
                 if self._repo.transition_approval(
@@ -87,14 +87,14 @@ class ApprovalService:
             return "approval does not match this action"
         if current.status != ApprovalStatus.APPROVED:
             return f"approval is {current.status.value}"
-        if self._rt.now() >= current.expires_at:
+        if self._rt.wall_now() >= current.expires_at:
             return "approval expired"
         return None
 
     def consume(self, approval_id: str) -> bool:
         """Single-use and race-free: one conditional UPDATE decides the winner across processes."""
         with self._lock:
-            return self._repo.consume_approval(approval_id, self._rt.now())
+            return self._repo.consume_approval(approval_id, self._rt.wall_now())
 
     def expire_pending(self, incident_id: str) -> int:
         """Atomically expire every still-pending approval of an incident (used on escalation)."""
@@ -109,7 +109,7 @@ class ApprovalService:
 
     def expire_stale(self, incident_id: str) -> list[Approval]:
         with self._lock:
-            now, expired = self._rt.now(), []
+            now, expired = self._rt.wall_now(), []
             for appr in self._repo.approvals(incident_id):
                 if appr.status == ApprovalStatus.PENDING and now >= appr.expires_at:
                     if not self._repo.transition_approval(

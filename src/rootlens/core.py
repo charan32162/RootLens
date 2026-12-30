@@ -99,11 +99,13 @@ class RootLensCore:
 
     @classmethod
     def build_simulated(cls, *, provider: LLMProvider | None = None, settings: Settings | None = None,
-                        clock: Clock | None = None, ids: IdFactory | None = None, tracer: Tracer | None = None) -> "RootLensCore":
+                        clock: Clock | None = None, ids: IdFactory | None = None, tracer: Tracer | None = None,
+                        wall_clock: Clock | None = None) -> "RootLensCore":
         clock = clock or SimClock()
         env = SimulationEnvironment(clock)
         queue = InMemoryQueue()
-        return cls(settings=settings or Settings(), runtime=Runtime(clock, ids or SequentialIds()), repo=InMemoryRepository(),
+        return cls(settings=settings or Settings(), runtime=Runtime(clock, ids or SequentialIds(),
+                                                                     wall_clock=wall_clock), repo=InMemoryRepository(),
                    kv=InMemoryKeyValueStore(clock), queue=queue, work=queue, sink=InMemoryAuditSink(),
                    graph=default_topology(), telemetry=env, executor=env, provider=provider or MockLLMProvider(),
                    engine=SimulationEngine(env, clock), env=env, tracer=tracer)

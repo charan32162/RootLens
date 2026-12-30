@@ -105,7 +105,7 @@ class TestApi(unittest.TestCase):
         users = UserDirectory()
         for name, role in (("op", Role.OPERATOR), ("viewer", Role.VIEWER)):
             users.add(name, "password-123", role)
-        self.client = TestClient(create_app(self.core, JwtCodec("k" * 40, self.core.rt.clock), users))
+        self.client = TestClient(create_app(self.core, JwtCodec("k" * 40, self.core.rt.wall_clock), users))
 
     def token(self, user):
         r = self.client.post("/api/v1/auth/login", json={"username": user, "password": "password-123"})

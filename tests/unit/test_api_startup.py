@@ -132,7 +132,7 @@ class ReadinessGating(unittest.TestCase):
         base = RootLensCore.build_simulated()
         users = UserDirectory()
         users.add("op", "password-123", Role.OPERATOR)
-        return TestClient(create_app(core, JwtCodec("k" * 40, base.rt.clock), users,
+        return TestClient(create_app(core, JwtCodec("k" * 40, base.rt.wall_clock), users,
                                      bootstrap=bootstrap, startup=startup))
 
     def test_liveness_is_ok_while_readiness_is_not_ready(self) -> None:

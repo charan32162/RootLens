@@ -180,7 +180,7 @@ class ApprovalBinding(unittest.TestCase):
         self.assertEqual(res.status, ToolCallStatus.REQUIRES_APPROVAL)          # rejected
         b = self.s.approvals.request(self.plan, self.action)
         self.s.approvals.decide(b.id, self.op, True)
-        forged = self.s.repo.get_approval(b.id); self.s.clock.advance(3600)
+        forged = self.s.repo.get_approval(b.id); self.s.wall_clock.advance(3600)
         self.assertEqual(self.r.execute("simulate_rollback", self.args, ctx(approval=forged, confidence=0.9)).status,
                          ToolCallStatus.REQUIRES_APPROVAL)                       # expired
         c = self.request()
@@ -203,13 +203,13 @@ class ApprovalBinding(unittest.TestCase):
 
     def test_expired_request_cannot_be_approved_and_request_is_idempotent(self):
         a = self.request(); self.assertEqual(self.request().id, a.id)
-        self.s.clock.advance(self.s.settings.limits.approval_ttl_s + 1)
+        self.s.wall_clock.advance(self.s.settings.limits.approval_ttl_s + 1)
         with self.assertRaises(ApprovalError):
             self.s.approvals.decide(a.id, self.op, True)
         self.assertEqual(self.s.repo.get_approval(a.id).status, ApprovalStatus.EXPIRED)
 
     def test_expire_stale_sweeps_pending(self):
-        a = self.request(); self.s.clock.advance(self.s.settings.limits.approval_ttl_s + 1)
+        a = self.request(); self.s.wall_clock.advance(self.s.settings.limits.approval_ttl_s + 1)
         self.assertEqual([x.id for x in self.s.approvals.expire_stale("inc-x")], [a.id])
 
     def test_concurrent_decisions_have_one_winner_and_matching_audit(self):
