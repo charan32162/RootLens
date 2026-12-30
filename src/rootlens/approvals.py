@@ -30,10 +30,11 @@ class ApprovalService:
                             action_id=action.id, fingerprint=action.fingerprint, tool=action.tool,
                             args=dict(action.args), risk=action.risk, requested_at=now,
                             expires_at=now + timedelta(seconds=self._ttl))
-            self._repo.save_approval(appr)
-            self._audit.record(actor="rootlens-agent", action="approval_requested", outcome="pending",
-                               resource_type="approval", resource_id=appr.id, incident_id=plan.incident_id,
-                               details={"tool": action.tool, "args": action.args, "risk": action.risk.name})
+            with self._repo.transaction():
+                self._repo.save_approval(appr)
+                self._audit.record(actor="rootlens-agent", action="approval_requested", outcome="pending",
+                                   resource_type="approval", resource_id=appr.id, incident_id=plan.incident_id,
+                                   details={"tool": action.tool, "args": action.args, "risk": action.risk.name})
             return appr
 
     def decide(self, approval_id: str, principal: Principal, approve: bool, comment: str = "") -> Approval:
@@ -47,32 +48,38 @@ class ApprovalService:
             now = self._rt.wall_now()
             if now >= appr.expires_at:
                 # Expiry is also a conditional PENDING transition so it cannot overwrite a decision.
-                if self._repo.transition_approval(
-                    approval_id, expected=ApprovalStatus.PENDING, status=ApprovalStatus.EXPIRED
-                ):
-                    self._audit.record(actor=principal.id, action="approval_decision", outcome="expired",
-                                       resource_type="approval", resource_id=approval_id,
-                                       incident_id=appr.incident_id)
+                with self._repo.transaction():
+                    expired = self._repo.transition_approval(
+                        approval_id, expected=ApprovalStatus.PENDING, status=ApprovalStatus.EXPIRED
+                    )
+                    if expired:
+                        self._audit.record(actor=principal.id, action="approval_decision", outcome="expired",
+                                           resource_type="approval", resource_id=approval_id,
+                                           incident_id=appr.incident_id)
+                if expired:
                     raise ApprovalError("approval request has expired", approval_id=approval_id)
                 current = self._repo.get_approval(approval_id)
                 raise ApprovalError(f"approval is already {current.status.value}", approval_id=approval_id)
             target = ApprovalStatus.APPROVED if approve else ApprovalStatus.REJECTED
             accepted_comment = comment[:500]
-            # One conditional UPDATE decides the winner; the loser never records a decision audit.
-            won = self._repo.transition_approval(
-                approval_id, expected=ApprovalStatus.PENDING, status=target,
-                decided_by=principal.id, decided_at=now, comment=accepted_comment,
-            )
+            # One conditional UPDATE decides the winner and commits with its audit record atomically;
+            # the loser never records a decision audit.
+            with self._repo.transaction():
+                won = self._repo.transition_approval(
+                    approval_id, expected=ApprovalStatus.PENDING, status=target,
+                    decided_by=principal.id, decided_at=now, comment=accepted_comment,
+                )
+                if won:
+                    self._audit.record(actor=principal.id, action="approval_decision",
+                                       outcome="approved" if approve else "rejected", resource_type="approval",
+                                       resource_id=approval_id, incident_id=appr.incident_id,
+                                       details={"tool": appr.tool, "args": appr.args, "comment": accepted_comment})
             if not won:
                 current = self._repo.get_approval(approval_id)
                 raise ApprovalError(f"approval is already {current.status.value}", approval_id=approval_id)
             appr.status, appr.decided_by, appr.decided_at, appr.comment = (
                 target, principal.id, now, accepted_comment
             )
-            self._audit.record(actor=principal.id, action="approval_decision",
-                               outcome="approved" if approve else "rejected", resource_type="approval",
-                               resource_id=approval_id, incident_id=appr.incident_id,
-                               details={"tool": appr.tool, "args": appr.args, "comment": appr.comment})
             return appr
 
     def validate_for_execution(self, approval: Approval | None, fingerprint: str) -> str | None:
@@ -101,9 +108,16 @@ class ApprovalService:
         with self._lock:
             expired = 0
             for appr in self._repo.approvals(incident_id):
-                if appr.status == ApprovalStatus.PENDING and self._repo.transition_approval(
-                    appr.id, expected=ApprovalStatus.PENDING, status=ApprovalStatus.EXPIRED
-                ):
+                if appr.status != ApprovalStatus.PENDING:
+                    continue
+                with self._repo.transaction():
+                    if not self._repo.transition_approval(
+                        appr.id, expected=ApprovalStatus.PENDING, status=ApprovalStatus.EXPIRED
+                    ):
+                        continue
+                    self._audit.record(actor="system", action="approval_expired", outcome="expired",
+                                       resource_type="approval", resource_id=appr.id,
+                                       incident_id=incident_id)
                     expired += 1
             return expired
 
@@ -112,13 +126,15 @@ class ApprovalService:
             now, expired = self._rt.wall_now(), []
             for appr in self._repo.approvals(incident_id):
                 if appr.status == ApprovalStatus.PENDING and now >= appr.expires_at:
-                    if not self._repo.transition_approval(
-                        appr.id, expected=ApprovalStatus.PENDING, status=ApprovalStatus.EXPIRED
-                    ):
-                        continue
+                    with self._repo.transaction():
+                        if not self._repo.transition_approval(
+                            appr.id, expected=ApprovalStatus.PENDING, status=ApprovalStatus.EXPIRED
+                        ):
+                            continue
+                        self._audit.record(actor="system", action="approval_expired", outcome="expired",
+                                           resource_type="approval", resource_id=appr.id,
+                                           incident_id=incident_id)
                     appr.status = ApprovalStatus.EXPIRED
-                    self._audit.record(actor="system", action="approval_expired", outcome="expired",
-                                       resource_type="approval", resource_id=appr.id, incident_id=incident_id)
                     expired.append(appr)
             return expired
 

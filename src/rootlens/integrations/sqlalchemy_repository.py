@@ -980,29 +980,54 @@ class SqlAlchemyRepository:
 class SqlAuditSink:
     """Append-only audit table. UNIQUE(prev_hash) makes a forked chain impossible:
     the loser gets ConcurrencyError and AuditLogger re-reads the head and retries.
+
+    When called inside `SqlAlchemyRepository.transaction()`, reads and writes join that same
+    session, so an approval transition and its audit row commit or roll back together.
     """
 
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self._sf = session_factory
 
+    @contextmanager
+    def _session(self) -> Iterator[Session]:
+        ambient = _AMBIENT.get()
+        if ambient is not None:
+            yield ambient
+            return
+        with self._sf.begin() as s:
+            yield s
+
+    @staticmethod
+    def _row(r: dict[str, Any]) -> m.AuditLogRow:
+        return m.AuditLogRow(
+            id=r["id"],
+            timestamp=r.get("timestamp", ""),
+            actor=r.get("actor", ""),
+            action=r.get("action", ""),
+            outcome=r.get("outcome", ""),
+            resource_type=r.get("resource_type", ""),
+            resource_id=r.get("resource_id", ""),
+            incident_id=r.get("incident_id"),
+            details=r.get("details", {}),
+            prev_hash=r["prev_hash"],
+            hash=r["hash"],
+        )
+
     def append(self, r: dict[str, Any]) -> None:
+        ambient = _AMBIENT.get()
+        if ambient is not None:
+            # A savepoint keeps the enclosing transaction usable after a stale-head conflict, so
+            # AuditLogger can re-read the head and retry without rolling back the approval change.
+            try:
+                with ambient.begin_nested():
+                    ambient.add(self._row(r))
+                    ambient.flush()
+            except IntegrityError as exc:
+                raise ConcurrencyError("audit chain head moved", prev_hash=r["prev_hash"]) from exc
+            return
         try:
             with self._sf.begin() as s:
-                s.add(
-                    m.AuditLogRow(
-                        id=r["id"],
-                        timestamp=r.get("timestamp", ""),
-                        actor=r.get("actor", ""),
-                        action=r.get("action", ""),
-                        outcome=r.get("outcome", ""),
-                        resource_type=r.get("resource_type", ""),
-                        resource_id=r.get("resource_id", ""),
-                        incident_id=r.get("incident_id"),
-                        details=r.get("details", {}),
-                        prev_hash=r["prev_hash"],
-                        hash=r["hash"],
-                    )
-                )
+                s.add(self._row(r))
         except IntegrityError as exc:
             raise ConcurrencyError(
                 "audit chain head moved",
@@ -1010,7 +1035,7 @@ class SqlAuditSink:
             ) from exc
 
     def all(self) -> list[dict[str, Any]]:
-        with self._sf.begin() as s:
+        with self._session() as s:
             return [
                 dict(
                     id=a.id,
@@ -1031,7 +1056,7 @@ class SqlAuditSink:
             ]
 
     def last_hash(self) -> str:
-        with self._sf.begin() as s:
+        with self._session() as s:
             return (
                 s.scalar(
                     select(m.AuditLogRow.hash)

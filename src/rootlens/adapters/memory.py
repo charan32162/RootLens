@@ -12,7 +12,8 @@ import time
 import uuid
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -32,6 +33,16 @@ from rootlens.ports import Delivery, OutboxRecord
 from rootlens.runtime import Clock
 
 
+class _MemoryTransaction:
+    """Buffers audit appends for one in-memory transaction so rollback also discards audit rows."""
+
+    def __init__(self) -> None:
+        self.audit_writes: list[tuple[InMemoryAuditSink, dict[str, Any]]] = []
+
+
+_MEMORY_TX: ContextVar[_MemoryTransaction | None] = ContextVar("rootlens_memory_tx", default=None)
+
+
 class InMemoryRepository:
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -48,11 +59,46 @@ class InMemoryRepository:
         self._outbox_seq = 0
 
     # unit of work ---------------------------------------------------------------------------
+    def _snapshot(self) -> tuple[Any, ...]:
+        return (
+            copy.deepcopy(self._incidents), copy.deepcopy(self._events), copy.deepcopy(self._timeline),
+            copy.deepcopy(self._investigations), copy.deepcopy(self._plans),
+            copy.deepcopy(self._approvals), copy.deepcopy(self._tool_calls),
+            copy.deepcopy(self._unscoped_tool_calls), copy.deepcopy(self._runs),
+            copy.deepcopy(self._outbox), self._outbox_seq,
+        )
+
+    def _restore(self, snapshot: tuple[Any, ...]) -> None:
+        (
+            self._incidents, self._events, self._timeline, self._investigations, self._plans,
+            self._approvals, self._tool_calls, self._unscoped_tool_calls, self._runs,
+            self._outbox, self._outbox_seq,
+        ) = snapshot
+
     @contextmanager
     def transaction(self) -> Iterator[None]:
-        """The in-memory store is already atomic under one lock, so a nested transaction is a no-op."""
-        with nullcontext():
-            yield
+        """One atomic in-memory unit of work with rollback, matching the SQL adapter contract.
+
+        Nested calls join the outer transaction. Audit appends made by InMemoryAuditSink are
+        buffered and committed or discarded together with the repository changes.
+        """
+        with self._lock:
+            if _MEMORY_TX.get() is not None:
+                yield
+                return
+            snapshot = self._snapshot()
+            tx = _MemoryTransaction()
+            token = _MEMORY_TX.set(tx)
+            try:
+                yield
+            except BaseException:
+                self._restore(snapshot)
+                raise
+            else:
+                for sink, record in tx.audit_writes:
+                    sink._commit_record(record)
+            finally:
+                _MEMORY_TX.reset(token)
 
     # transactional outbox -------------------------------------------------------------------
     def add_outbox_event(self, *, id: str, event_key: str, topic: str, payload: dict[str, Any],
@@ -528,12 +574,28 @@ class InMemoryAuditSink:
 
     def append(self, record: dict[str, Any]) -> None:
         with self._lock:
+            tx = _MEMORY_TX.get()
+            if tx is not None:
+                tx.audit_writes.append((self, copy.deepcopy(record)))
+                return
             self._records.append(copy.deepcopy(record))
+
+    def _commit_record(self, record: dict[str, Any]) -> None:
+        with self._lock:
+            self._records.append(copy.deepcopy(record))
+
+    def _visible_records(self) -> list[dict[str, Any]]:
+        records = list(self._records)
+        tx = _MEMORY_TX.get()
+        if tx is not None:
+            records.extend(copy.deepcopy(r) for sink, r in tx.audit_writes if sink is self)
+        return records
 
     def all(self) -> list[dict[str, Any]]:
         with self._lock:
-            return copy.deepcopy(self._records)
+            return copy.deepcopy(self._visible_records())
 
     def last_hash(self) -> str:
         with self._lock:
-            return self._records[-1]["hash"] if self._records else "0" * 64
+            records = self._visible_records()
+            return records[-1]["hash"] if records else "0" * 64
