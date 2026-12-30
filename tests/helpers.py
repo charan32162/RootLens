@@ -24,6 +24,7 @@ from rootlens.state_machine import IncidentStateMachine  # noqa: E402
 @dataclass
 class Stack:
     clock: SimClock
+    wall_clock: SimClock
     rt: Runtime
     repo: InMemoryRepository
     kv: InMemoryKeyValueStore
@@ -44,14 +45,15 @@ class Stack:
 
 def make_stack() -> Stack:
     clock = SimClock()
-    rt = Runtime(clock, SequentialIds())
+    wall_clock = SimClock()
+    rt = Runtime(clock, SequentialIds(), wall_clock=wall_clock)
     repo, kv, queue, sink = InMemoryRepository(), InMemoryKeyValueStore(clock), InMemoryQueue(), InMemoryAuditSink()
     audit = AuditLogger(sink, rt)
     metrics = MetricsRegistry()
     graph = default_topology()
     settings = Settings()
     ing = IngestionService(repo, kv, queue, rt, audit, CorrelationEngine(graph, settings.correlation), settings, metrics)
-    return Stack(clock, rt, repo, kv, queue, sink, audit, metrics, graph, settings, ing,
+    return Stack(clock, wall_clock, rt, repo, kv, queue, sink, audit, metrics, graph, settings, ing,
                  IncidentStateMachine(repo, rt, audit, metrics))
 
 

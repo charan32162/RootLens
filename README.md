@@ -291,12 +291,13 @@ Copy [`.env.example`](.env.example) to `.env` (git-ignored) and fill in every em
 |---|---|
 | `POSTGRES_PASSWORD` | PostgreSQL password used by Compose |
 | `REDIS_PASSWORD` | Redis `requirepass` (≥16 random chars); carried inside `ROOTLENS_REDIS_URL`, never logged |
-| `ROOTLENS_JWT_SECRET` | JWT signing key (≥32 random chars; `production` refuses weak values) |
-| `ROOTLENS_BOOTSTRAP_ADMIN_PASSWORD` | first-run password for the `admin` user; rotate afterwards |
-| `ROOTLENS_CLOCK_EPOCH` | simulated-clock epoch, ISO-8601 |
+| `ROOTLENS_JWT_SECRET` | JWT signing key (≥32 random chars; `production` refuses weak and placeholder values) |
+| `ROOTLENS_BOOTSTRAP_ADMIN_PASSWORD` | first-run password for the `admin` user; rotate afterwards (`production` rejects weak values) |
+| `ROOTLENS_CLOCK_EPOCH` | simulated-clock epoch, ISO-8601 (simulation only; never used for security expiry) |
 
-Optional (defaults in `src/rootlens/config.py`): `ROOTLENS_ENVIRONMENT`, `ROOTLENS_SIM_SPEED`,
+Optional (defaults in `src/rootlens/config.py`): `ROOTLENS_ENVIRONMENT`, `ROOTLENS_SIM_SPEED` (must be `1` in `production`),
 `ROOTLENS_LLM_PROVIDER` / `_MODEL` / `_BASE_URL` / `_API_KEY`, agent budgets, queue retention and lease settings.
+In `production`, JWT, Redis, database, admin and LLM secrets are validated against weak/placeholder patterns.
 Positive-integer operational limits are also read from the environment and validated at startup:
 `ROOTLENS_RATE_LIMIT_PER_MINUTE` (120), `ROOTLENS_JWT_TTL_S` (3600), `ROOTLENS_PROMPT_TOKEN_BUDGET` (6000),
 `ROOTLENS_LLM_CACHE_TTL_S` (300) and `ROOTLENS_DEDUPE_TTL_S` (3600).
@@ -444,7 +445,8 @@ Screenshot checklist for a future capture (run the stack, then take these):
 9. Only Windows was used for verification; Linux paths are exercised in CI configuration but not locally.
 10. `pg-restart` on a tmpfs data directory loses the schema permanently — documented, not "fixed".
 11. Dependency versions are pinned in `requirements.lock` and direct dependencies have upper bounds, but the lock is not hash-pinned.
-12. Approval decisions and their audit records are written in separate transactions; a crash or audit failure between them can leave a decision without an audit record. This is a recorded P1 hardening task (see `PROJECT_STATUS.md` §6).
+12. Audit-chain integrity detects tampering but does not prevent a database administrator from truncating the tail; export the head hash to external WORM storage for that.
+13. Security expiry uses the wall clock, but the Kubernetes `ExternalSecret` relies on an operator-managed `ClusterSecretStore` that is not included and has not been applied to a cluster.
 
 ---
 

@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 from datetime import UTC, datetime
 
-from rootlens.config import Settings
+from rootlens.config import Settings, validate_database_url
 from rootlens.core import RootLensCore
 from rootlens.graph import default_topology
 from rootlens.integrations.redis_adapters import (
@@ -25,7 +25,7 @@ from rootlens.integrations.redis_adapters import (
 from rootlens.integrations.sqlalchemy_repository import SqlAlchemyRepository, SqlAuditSink, make_session_factory
 from rootlens.llm.mock import MockLLMProvider
 from rootlens.llm.provider import LLMProvider
-from rootlens.runtime import Runtime, ScaledClock, UuidFactory
+from rootlens.runtime import Clock, Runtime, ScaledClock, UuidFactory
 from rootlens.simulation.environment import SimulationEnvironment
 from rootlens.simulation.scenarios import SimulationEngine
 
@@ -52,14 +52,19 @@ def build_provider(settings: Settings, env: dict[str, str]) -> LLMProvider:
 
 
 def build_clock(env: dict[str, str]) -> ScaledClock:
-    """One clock definition for the API, the worker and JWT expiry (simulated-time acceleration)."""
+    """Simulation clock shared by the API and worker. Never used for security deadlines."""
+    speed = float(env.get("ROOTLENS_SIM_SPEED", "1"))
+    if env.get("ROOTLENS_ENVIRONMENT", "development") == "production" and speed != 1.0:
+        raise ValueError("ROOTLENS_SIM_SPEED must be 1 in production (simulation acceleration is unsafe)")
     epoch = datetime.fromisoformat(env["ROOTLENS_CLOCK_EPOCH"]) if "ROOTLENS_CLOCK_EPOCH" in env else datetime.now(UTC)
-    return ScaledClock(epoch.astimezone(UTC), float(env.get("ROOTLENS_SIM_SPEED", "1")))
+    return ScaledClock(epoch.astimezone(UTC), speed)
 
 
-def build_core_from_env(env: dict[str, str] | None = None, create_schema: bool = False) -> tuple[RootLensCore, Settings]:
+def build_core_from_env(env: dict[str, str] | None = None, create_schema: bool = False,
+                        wall_clock: Clock | None = None) -> tuple[RootLensCore, Settings]:
     env = dict(os.environ if env is None else env)
     settings = Settings.from_env(env)
+    validate_database_url(env.get("ROOTLENS_DATABASE_URL", ""), environment=settings.environment)
     clock = build_clock(env)
     sf = make_session_factory(env["ROOTLENS_DATABASE_URL"], create_schema=create_schema)
     sim = SimulationEnvironment(clock)
@@ -67,7 +72,7 @@ def build_core_from_env(env: dict[str, str] | None = None, create_schema: bool =
     # commit, and the outbox store: the outbox row must be written through the same transaction.
     repo = SqlAlchemyRepository(sf)
     core = RootLensCore(
-        settings=settings, runtime=Runtime(clock, UuidFactory()), repo=repo,
+        settings=settings, runtime=Runtime(clock, UuidFactory(), wall_clock=wall_clock), repo=repo,
         kv=RedisKeyValueStore.from_url(env["ROOTLENS_REDIS_URL"]),
         queue=RedisWorkQueue.from_url(env["ROOTLENS_REDIS_URL"]),
         work=build_work_queue(settings, env["ROOTLENS_REDIS_URL"]),

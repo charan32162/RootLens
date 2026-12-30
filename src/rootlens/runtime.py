@@ -97,12 +97,19 @@ class SequentialIds:
 class Runtime:
     """Bundle of ambient dependencies handed to services."""
 
-    def __init__(self, clock: Clock | None = None, ids: IdFactory | None = None) -> None:
+    def __init__(self, clock: Clock | None = None, ids: IdFactory | None = None,
+                 wall_clock: Clock | None = None) -> None:
+        # Simulation time drives the agent workflow. Security-sensitive deadlines (JWT, approval
+        # expiry, rate limits) use wall time, so simulation speed can never shorten them.
         self.clock: Clock = clock or SystemClock()
+        self.wall_clock: Clock = wall_clock or SystemClock()
         self.ids: IdFactory = ids or UuidFactory()
 
     def now(self) -> datetime:
         return self.clock.now()
+
+    def wall_now(self) -> datetime:
+        return self.wall_clock.now()
 
     def new_id(self, prefix: str = "") -> str:
         return self.ids.new(prefix)

@@ -26,6 +26,10 @@ Rules checked mechanically: no domain module imports `adapters`, `simulation` or
 | `Tracer` | `NoopTracer`, `RecordingTracer` | `OtelTracer` |
 | `Clock` | `SimClock`, `ScaledClock`, `SystemClock` | — |
 
+`Runtime` carries two clocks: the simulation clock for the workflow and simulator, and `wall_clock` (`SystemClock`
+in production) for JWT expiry, approval expiry and rate limiting. Simulation acceleration can therefore never
+shorten a security deadline, and `production` refuses `ROOTLENS_SIM_SPEED != 1`.
+
 `tests/contract/contracts.py` defines executable contracts for Repository, KeyValueStore, WorkQueue and AuditSink. They pass
 for the in-memory adapters; the same classes are wired to the SQL/Redis adapters and run against real PostgreSQL 16 and
 Redis 7 in `tests/integration/` (60 passed, 0 skipped on the P0 branch, 2026-12-24; 58 passed in the historical Stages 2–4 runs).
@@ -49,8 +53,11 @@ Redis 7 in `tests/integration/` (60 passed, 0 skipped on the P0 branch, 2026-12-
    [MULTI_WORKER_SAFETY.md](MULTI_WORKER_SAFETY.md)).
 5. The workflow advances one state handler at a time (below). At `WAITING_FOR_APPROVAL` it **pauses** (no thread blocks);
    `decide()` + the processor/sweeper resumes it. Approval decisions, expiry and consumption use atomic conditional
-   repository updates (`transition_approval` / `consume_approval`), so only one concurrent decision wins.
-   `reconcile()` rescues incidents lost to a worker crash.
+   repository updates (`transition_approval` / `consume_approval`), so only one concurrent decision wins. The
+   transition and its `approval_decision` / `approval_expired` audit row are written inside one
+   `Repository.transaction()`: in PostgreSQL `SqlAuditSink` joins the ambient session and uses a savepoint for a
+   chain-head retry, while the in-memory adapter snapshots state and buffers audit rows. An audit failure rolls back
+   both changes. `reconcile()` rescues incidents lost to a worker crash.
 
 ## State machine
 
@@ -109,6 +116,7 @@ Counters are persisted on the incident, so they hold across resumed runs and wor
 | Redis unreachable while publishing | the outbox row stays `PENDING` with exponential backoff, then `FAILED` + audit + counter after `ROOTLENS_QUEUE_OUTBOX_MAX_ATTEMPTS` (tested) |
 | Two workers claim the same incident | one fenced lease wins; the other defers and leaves the delivery unacknowledged — no lock is force-broken (tested) |
 | Unexpected exception in a handler | processor retries, then DLQ + `FAILED` (tested) |
+| Audit write fails during an approval decision/expiry | the transition and audit row are in one transaction, so the approval stays `PENDING` and no audit row is committed; a retry then succeeds with an intact chain (tested in memory and on PostgreSQL) |
 | Redis / PostgreSQL unavailable | Worker retries connection-level failures with bounded backoff + jitter and stays alive; non-transient errors still terminate. API startup retries transient failures with bounded backoff while `/healthz` stays 200 and `/readyz` stays 503, and becomes ready when the dependency returns. Queue delivery is **at-least-once** (Redis Streams + consumer group); duplicates are handled by idempotent processing, never by claiming exactly-once. |
 
 ## Key design decisions
@@ -128,3 +136,7 @@ Counters are persisted on the incident, so they hold across resumed runs and wor
 * **Simulation as a first-class port implementation**, deterministic (CRC-based noise, virtual clock): scenarios are exact
   regression tests *and* evaluation fixtures.
 * **Hash-chained audit** so tampering/deletion is detectable; shared sinks use a UNIQUE `prev_hash` + retry so the chain can't fork.
+* **Wall time for security, simulation time for the world.** JWT, approval and rate-limit deadlines use the wall clock;
+  simulation speed cannot shorten them, and production rejects acceleration.
+* **An approval decision and its audit record are one transaction.** The conditional status update and the audit
+  append commit or roll back together in PostgreSQL and in the in-memory adapter.

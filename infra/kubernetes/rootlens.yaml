@@ -11,24 +11,28 @@ data:
   ROOTLENS_ENVIRONMENT: "production"
   ROOTLENS_LLM_PROVIDER: "mock"            # set "openai" + ROOTLENS_LLM_MODEL/BASE_URL for a real model
   ROOTLENS_LLM_MODEL: "mock-1"
-  # The Redis URL (with its password) lives in the Secret below; production refuses a URL without one.
+  # The Redis URL (with its password) lives in the externally managed Secret below; production refuses a URL without one.
   # This in-cluster dev Redis has no TLS, so the TLS requirement is explicitly waived for it.
   ROOTLENS_REDIS_REQUIRE_TLS: "0"
-  ROOTLENS_SIM_SPEED: "20"
-  ROOTLENS_CLOCK_EPOCH: "2026-01-01T00:00:00+00:00"
+  # No simulation-speed or clock-epoch setting: production runs at real time and refuses acceleration.
 ---
-# TEMPLATE ONLY - create the real secret out-of-band (kubectl create secret / External Secrets / SOPS). Never commit values.
-apiVersion: v1
-kind: Secret
+# External secret reference only. Requires the External Secrets Operator and a SecretStore named
+# `rootlens-secret-store` (configured out-of-band) that maps these remote keys to real values.
+# No credentials are committed here; production rejects weak or placeholder secrets.
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
 metadata: {name: rootlens-secrets, namespace: rootlens}
-type: Opaque
-stringData:
-  ROOTLENS_DATABASE_URL: "postgresql+psycopg://rootlens:CHANGE_ME@postgres:5432/rootlens"
-  ROOTLENS_JWT_SECRET: "CHANGE_ME_TO_A_RANDOM_STRING_OF_AT_LEAST_32_CHARS"
-  ROOTLENS_LLM_API_KEY: ""
-  POSTGRES_PASSWORD: "CHANGE_ME"
-  ROOTLENS_REDIS_URL: "redis://:CHANGE_ME@redis:6379/0"
-  REDIS_PASSWORD: "CHANGE_ME"
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {name: rootlens-secret-store, kind: ClusterSecretStore}
+  target: {name: rootlens-secrets, creationPolicy: Owner}
+  data:
+    - {secretKey: ROOTLENS_DATABASE_URL, remoteRef: {key: rootlens/production, property: database_url}}
+    - {secretKey: ROOTLENS_JWT_SECRET, remoteRef: {key: rootlens/production, property: jwt_secret}}
+    - {secretKey: ROOTLENS_LLM_API_KEY, remoteRef: {key: rootlens/production, property: llm_api_key}}
+    - {secretKey: POSTGRES_PASSWORD, remoteRef: {key: rootlens/production, property: postgres_password}}
+    - {secretKey: ROOTLENS_REDIS_URL, remoteRef: {key: rootlens/production, property: redis_url}}
+    - {secretKey: REDIS_PASSWORD, remoteRef: {key: rootlens/production, property: redis_password}}
 ---
 apiVersion: apps/v1
 kind: Deployment

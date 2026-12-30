@@ -68,7 +68,7 @@ class AuthTests(unittest.TestCase):
             hash_password("short")
 
     def test_jwt_roundtrip_expiry_tamper_and_alg_none(self):
-        s = make_stack(); codec = JwtCodec(SECRET, s.clock, ttl_s=60)
+        s = make_stack(); codec = JwtCodec(SECRET, s.wall_clock, ttl_s=60)
         tok = codec.encode("alice", Role.OPERATOR)
         p = codec.decode(tok); self.assertEqual((p.id, p.role), ("alice", Role.OPERATOR))
         head, body, sig = tok.split(".")
@@ -80,18 +80,20 @@ class AuthTests(unittest.TestCase):
         none_head = base64.urlsafe_b64encode(b'{"alg":"none","typ":"JWT"}').rstrip(b"=").decode()
         with self.assertRaises(AuthenticationError):
             codec.decode(f"{none_head}.{body}.")
-        s.clock.advance(61)
+        s.clock.advance(61)                                    # simulation time never expires tokens
+        self.assertEqual(codec.decode(tok).id, "alice")
+        s.wall_clock.advance(61)
         with self.assertRaises(AuthenticationError):
             codec.decode(tok)
 
     def test_agent_role_cannot_be_issued_or_created(self):
         s = make_stack()
         with self.assertRaises(ValueError):
-            JwtCodec(SECRET, s.clock).encode("bot", Role.AGENT)
+            JwtCodec(SECRET, s.wall_clock).encode("bot", Role.AGENT)
         with self.assertRaises(ValueError):
             UserDirectory().add("bot", "password123", Role.AGENT)
         with self.assertRaises(ValueError):
-            JwtCodec("short", s.clock)
+            JwtCodec("short", s.wall_clock)
 
     def test_directory_and_rbac(self):
         d = UserDirectory(); d.add("bob", "password123", Role.VIEWER)
@@ -108,13 +110,16 @@ class AuthTests(unittest.TestCase):
 
 class RateLimitTests(unittest.TestCase):
     def test_limit_and_window_reset(self):
-        s = make_stack(); rl = RateLimiter(s.kv, s.clock, limit=3, window_s=60)
+        s = make_stack(); rl = RateLimiter(s.kv, s.wall_clock, limit=3, window_s=60)
         for _ in range(3):
             rl.check("ip1")
         with self.assertRaises(RateLimitExceeded):
             rl.check("ip1")
         rl.check("ip2")                                    # independent identity
-        s.clock.advance(60); rl.check("ip1")
+        s.clock.advance(60)                                # simulation time never resets the window
+        with self.assertRaises(RateLimitExceeded):
+            rl.check("ip1")
+        s.wall_clock.advance(60); rl.check("ip1")
 
 
 if __name__ == "__main__":

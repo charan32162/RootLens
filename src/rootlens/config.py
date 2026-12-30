@@ -9,9 +9,51 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field, fields
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from rootlens.enums import RiskLevel
+
+# Production secrets must not be short, low-diversity or a known placeholder. The values below
+# are rejection markers only; they are never valid credentials.
+_PLACEHOLDER_MARKERS = (
+    "change_me", "changeme", "change-me", "change_this", "replace_me", "replace-me",
+    "placeholder", "example", "your_secret", "your-secret", "your_password", "your-password",
+    "not-a-real", "insert_", "todo", "fixme", "dummy", "sample", "test-only", "test_only",
+    "load-only", "stage2-", "stage5-",
+)
+_PLACEHOLDER_WORDS = ("secret", "password", "rootlens", "admin", "token")
+MIN_SECRET_DIVERSITY = 8
+
+
+def validate_secret_value(name: str, value: str, *, min_length: int) -> None:
+    """Reject missing, short, low-diversity or known placeholder secrets in production.
+
+    Error messages name the variable only; they never echo the value.
+    """
+    candidate = value.strip()
+    if len(candidate) < min_length:
+        raise ValueError(f"{name} must be set to a value of at least {min_length} characters in production")
+    lowered = candidate.lower()
+    if any(marker in lowered for marker in _PLACEHOLDER_MARKERS) or any(
+        word in lowered for word in _PLACEHOLDER_WORDS
+    ):
+        raise ValueError(f"{name} must not use a weak or placeholder value in production")
+    if any(ch.isspace() for ch in candidate):
+        raise ValueError(f"{name} must not contain whitespace in production")
+    if len(set(candidate)) < MIN_SECRET_DIVERSITY:
+        raise ValueError(f"{name} is too weak in production: use a random value with varied characters")
+
+
+def validate_database_url(url: str, *, environment: str) -> None:
+    """Fail fast on a missing or placeholder database password in production. Never echo the URL."""
+    if environment != "production":
+        return
+    if not url.strip():
+        raise ValueError("ROOTLENS_DATABASE_URL must be set in production")
+    parts = urlsplit(url)
+    if not parts.password:
+        raise ValueError("ROOTLENS_DATABASE_URL must include a password in production")
+    validate_secret_value("ROOTLENS_DATABASE_URL password", unquote(parts.password), min_length=16)
 
 
 @dataclass(frozen=True)
@@ -101,6 +143,7 @@ class Settings:
     jwt_ttl_s: int = 3600
     redis_url: str = field(default="", repr=False)
     redis_require_tls: bool = True
+    sim_speed: float = 1.0
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Settings":
@@ -108,8 +151,18 @@ class Settings:
         limits = _override(AgentLimits(), env, "ROOTLENS_")
         secret = env.get("ROOTLENS_JWT_SECRET", "")
         environment = env.get("ROOTLENS_ENVIRONMENT", "development")
-        if environment == "production" and len(secret) < 32:
-            raise ValueError("ROOTLENS_JWT_SECRET must be set (>=32 chars) in production")
+        sim_speed = _as_positive_float(env, "ROOTLENS_SIM_SPEED", 1.0)
+        if environment == "production":
+            validate_secret_value("ROOTLENS_JWT_SECRET", secret, min_length=32)
+            if sim_speed != 1.0:
+                raise ValueError("ROOTLENS_SIM_SPEED must be 1 in production (simulation acceleration is unsafe)")
+            admin_password = env.get("ROOTLENS_BOOTSTRAP_ADMIN_PASSWORD", "")
+            if admin_password:
+                validate_secret_value("ROOTLENS_BOOTSTRAP_ADMIN_PASSWORD", admin_password, min_length=12)
+            llm_key = env.get("ROOTLENS_LLM_API_KEY", "")
+            if llm_key:
+                validate_secret_value("ROOTLENS_LLM_API_KEY", llm_key, min_length=16)
+            validate_database_url(env.get("ROOTLENS_DATABASE_URL", ""), environment=environment)
         require_tls = _as_bool(env.get("ROOTLENS_REDIS_REQUIRE_TLS"), default=True)
         redis_url = env.get("ROOTLENS_REDIS_URL", "")
         validate_redis_url(redis_url, environment=environment, require_tls=require_tls)
@@ -133,7 +186,21 @@ class Settings:
                                           minimum=1, maximum=1_000_000),
             jwt_secret=secret,
             jwt_ttl_s=_as_int(env, "ROOTLENS_JWT_TTL_S", base.jwt_ttl_s, minimum=1, maximum=2_592_000),
+            sim_speed=sim_speed,
         )
+
+
+def _as_positive_float(env: dict[str, str], name: str, default: float) -> float:
+    raw = env.get(name)
+    if raw is None:
+        return default
+    try:
+        value = float(raw.strip())
+    except (AttributeError, ValueError) as exc:
+        raise ValueError(f"invalid value for {name}: {raw!r}: must be a positive number") from exc
+    if not value > 0:
+        raise ValueError(f"invalid value for {name}: {raw!r}: must be greater than 0")
+    return value
 
 
 def _as_int(env: dict[str, str], name: str, default: int, *, minimum: int, maximum: int) -> int:
@@ -176,6 +243,7 @@ def validate_redis_url(url: str, *, environment: str, require_tls: bool = True) 
         return
     if not parts.password:
         raise ValueError("ROOTLENS_REDIS_URL must include a password in production (redis://:<password>@host:port/db)")
+    validate_secret_value("ROOTLENS_REDIS_URL password", unquote(parts.password), min_length=16)
     if require_tls and parts.scheme != "rediss":
         raise ValueError(
             "ROOTLENS_REDIS_URL must use rediss:// in production; set ROOTLENS_REDIS_REQUIRE_TLS=0 only "
